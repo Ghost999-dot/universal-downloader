@@ -3747,4 +3747,16 @@ if __name__ == "__main__":
     print(f"  ffmpeg : {'bundled OK' if FFMPEG_EXE.exists() else 'NOT FOUND (PATH only)'}")
     print(f"  cookies: {'loaded' if COOKIES_FILE.exists() else 'none (anonymous)'}\n")
     threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    # Harden the dev server against page-load bursts: a single page fires many
+    # parallel requests (index + /api/* + a wall of /thumb + /media range reads).
+    # Werkzeug's default socket accept-backlog is 5, so extra connections beyond
+    # that get dropped/reset -> "server was busy" / UI fails to load. Raise the
+    # backlog and run threads as daemons so shutdown stays instant. Set the class
+    # attrs BEFORE app.run (listen() is called at server construction time).
+    try:
+        from werkzeug.serving import ThreadedWSGIServer
+        ThreadedWSGIServer.request_queue_size = 256
+        ThreadedWSGIServer.daemon_threads = True
+    except Exception:
+        pass
     app.run(host=HOST, port=PORT, debug=False, threaded=True)
