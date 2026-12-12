@@ -486,6 +486,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <button class="btn" id="btnRecheck" onclick="recheck()" title="Re-scrape every profile and re-download any posts that are missing">🔁 Posts</button>
     <button class="btn" onclick="openBlocklist()" title="View and edit which words/posters are blocked from downloading">🚫 Blocklist</button>
     <button class="btn" id="btnPause" onclick="togglePause()">⏸ Pause</button>
+    <button class="btn" id="btnFreeze" onclick="toggleFreeze()" title="Freeze ALL downloads — including ones already running — and stack up a queue. Release runs the whole lot at once.">🧊 Freeze</button>
     <button class="btn" id="btnRetryFailed" onclick="retryFailed()" style="display:none" title="Requeue every failed download for another attempt">↻ Retry Failed</button>
     <button class="btn btn-danger" id="btnCancelAll" onclick="cancelAll()" style="display:none" title="Stop all active and queued downloads (finished/failed are kept)">⛔ Cancel All</button>
     <button class="btn" onclick="clearDone()">✕ Clear Done</button>
@@ -937,6 +938,7 @@ async function loadInfo(){
       fp.title         = "Albums blocked by the tag-scan · posters on your blocklist";
     }
     setPaused(!!i.paused);
+    setFrozen(!!i.frozen, i.queued);
     setVerify(i.verify);
     setComplete(i.complete);
   }catch{}
@@ -1002,6 +1004,30 @@ function setPaused(p){
 }
 async function togglePause(){
   try{ const r=await fetch("/api/pause",{method:"POST"}); setPaused((await r.json()).paused); }catch{}
+}
+
+let _frozen=false;
+function setFrozen(f, queued){
+  _frozen=!!f;
+  const b=document.getElementById("btnFreeze");
+  if(!b) return;
+  if(_frozen){
+    b.textContent = "🔥 Release" + (queued ? ` (${queued})` : "");
+    b.style.background = "#bfe3ff";          // icy blue = held
+    b.style.color = "#0a2540";
+    b.style.borderColor = "#5aa9e6";
+    b.title = "Frozen" + (queued ? ` — ${queued} stacked up` : "") + ". Click to release them all.";
+  } else {
+    b.textContent = "🧊 Freeze";
+    b.style.background = ""; b.style.color = ""; b.style.borderColor = "";
+    b.title = "Freeze ALL downloads — including ones already running — and stack up a queue. Release runs the whole lot at once.";
+  }
+  // While frozen, Pause is redundant and would conflict (it shares the run-gate) — disable it.
+  const pb=document.getElementById("btnPause");
+  if(pb){ pb.disabled=_frozen; pb.style.opacity=_frozen?"0.45":""; pb.style.pointerEvents=_frozen?"none":""; }
+}
+async function toggleFreeze(){
+  try{ const r=await fetch("/api/freeze",{method:"POST"}); const j=await r.json(); setFrozen(j.frozen, j.queued); }catch{}
 }
 
 function setVerify(v){

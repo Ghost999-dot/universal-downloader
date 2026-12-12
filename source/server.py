@@ -218,9 +218,10 @@ IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "heic", "bmp"}
 # cross-site userscript bubble), but the control endpoints below must NOT be driveable
 # by a random page — so they require a same-origin request (our own dashboard/launcher).
 _ALLOWED_ORIGINS = (f"http://{HOST}:{PORT}", f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}")
-_CSRF_PROTECTED  = {"/api/shutdown", "/api/pause", "/api/jobs/clear", "/api/blocklist",
-                    "/api/block_poster", "/api/rescan", "/api/recheck", "/api/update_engine",
-                    "/api/jobs/cancel_all", "/api/jobs/retry_failed", "/api/folder"}
+_CSRF_PROTECTED  = {"/api/shutdown", "/api/pause", "/api/freeze", "/api/jobs/clear",
+                    "/api/blocklist", "/api/block_poster", "/api/rescan", "/api/recheck",
+                    "/api/update_engine", "/api/jobs/cancel_all", "/api/jobs/retry_failed",
+                    "/api/folder"}
 
 def _is_csrf_protected(p: str, m: str) -> bool:
     if p in _CSRF_PROTECTED:
@@ -1865,6 +1866,92 @@ def _kill_all_workers():
         try: _kill_tree(p.pid)
         except Exception: pass
 
+# ── Freeze / stack-up ─────────────────────────────────────────────────────────
+# "Freeze" holds EVERYTHING: it stops new downloads from starting (via _run) AND
+# suspends the processes already downloading, so you can stack up a big queue and
+# then release it all at once. Suspending is reversible and keeps partial progress
+# (the child is literally paused mid-byte via NtSuspendProcess on its whole tree).
+_frozen = False
+
+def _proc_tree_pids(root_pid):
+    """Every PID in a process tree (root + all descendants) via a toolhelp snapshot.
+       Needed because a download is bootloader→python→yt-dlp→ffmpeg/aria2: suspending
+       only the root wouldn't stop the child doing the actual network I/O."""
+    import ctypes, ctypes.wintypes as wt
+    class _PE32(ctypes.Structure):
+        _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD),
+                    ("th32ProcessID", wt.DWORD),
+                    ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                    ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
+                    ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wt.DWORD), ("szExeFile", ctypes.c_char * 260)]
+    k = ctypes.windll.kernel32
+    k.CreateToolhelp32Snapshot.restype = wt.HANDLE
+    snap = k.CreateToolhelp32Snapshot(0x00000002, 0)   # TH32CS_SNAPPROCESS
+    if not snap or snap == wt.HANDLE(-1).value:
+        return [root_pid]
+    kids = {}
+    try:
+        e = _PE32(); e.dwSize = ctypes.sizeof(_PE32)
+        ok = k.Process32First(snap, ctypes.byref(e))
+        while ok:
+            kids.setdefault(int(e.th32ParentProcessID), []).append(int(e.th32ProcessID))
+            ok = k.Process32Next(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    out, stack, seen = [], [int(root_pid)], set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid); out.append(pid)
+        stack.extend(kids.get(pid, []))
+    return out
+
+def _suspend_pid(pid, suspend=True):
+    import ctypes
+    k = ctypes.windll.kernel32; nt = ctypes.windll.ntdll
+    h = k.OpenProcess(0x0800, False, int(pid))         # PROCESS_SUSPEND_RESUME
+    if not h:
+        return
+    try:
+        (nt.NtSuspendProcess if suspend else nt.NtResumeProcess)(h)
+    finally:
+        k.CloseHandle(h)
+
+def _freeze_proc(proc, suspend=True):
+    try:
+        pids = _proc_tree_pids(proc.pid)
+    except Exception:
+        pids = [proc.pid]
+    for pid in (pids if suspend else list(reversed(pids))):
+        try: _suspend_pid(pid, suspend)
+        except Exception: pass
+
+def _freeze_all():
+    global _frozen
+    _frozen = True
+    _run.clear()                                       # hold back any NEW pickups
+    if sys.platform == "win32":
+        with _active_procs_lock: procs = list(_active_procs)
+        for p in procs:
+            try: _freeze_proc(p, True)
+            except Exception: pass
+        _log(f"FROZEN — {len(procs)} in-flight suspended, new downloads held (stacking up)")
+    else:
+        _log("FROZEN — new downloads held (in-flight suspend is Windows-only)")
+
+def _thaw_all():
+    global _frozen
+    if sys.platform == "win32":
+        with _active_procs_lock: procs = list(_active_procs)
+        for p in procs:
+            try: _freeze_proc(p, False)
+            except Exception: pass
+    _frozen = False
+    _run.set()                                         # release the whole stacked-up queue
+    _log("RELEASED — downloads resumed")
+
 def _pid_alive(pid) -> bool:
     """Does this PID belong to a running process? Windows-safe — never terminates it
        (os.kill(pid,0) on Windows would call TerminateProcess, so we must NOT use it)."""
@@ -2409,6 +2496,8 @@ def _download(jid: str):
     dl_files = []                                   # basenames of every file this job completed (for Telegram)
     while True:
         rc = proc.poll()
+        if _frozen:
+            last_evt = time.time()                  # intentionally frozen -> keep the stall-killer from firing
         try:                                       # drain any new progress lines
             with open(prog_path, "r", encoding="utf-8", errors="replace") as f:
                 f.seek(offset); chunk = f.read(); offset = f.tell()
@@ -2656,6 +2745,16 @@ def api_pause():
     if _run.is_set(): _run.clear()       # pause: workers stop pulling new jobs
     else:             _run.set()         # resume
     return jsonify(paused=not _run.is_set())
+
+@app.route("/api/freeze", methods=["POST"])
+def api_freeze():
+    """Toggle Freeze: hold ALL downloads (new + in-flight) so you can stack up a
+       queue, then release the whole lot at once."""
+    if not _frozen: _freeze_all()
+    else:           _thaw_all()
+    with _lock:
+        held = sum(1 for j in _jobs.values() if j.status in ("queued", "downloading"))
+    return jsonify(frozen=_frozen, queued=held)
 
 @app.route("/api/jobs/clear", methods=["POST"])
 def api_clear():
@@ -3009,6 +3108,8 @@ def api_info():
         verify = dict(_verify_state)
     with _complete_lock:
         complete = dict(_complete_state)
+    with _lock:
+        held = sum(1 for j in _jobs.values() if j.status in ("queued", "downloading"))
     now = time.time()
     yv, yage = _ytdlp_age()
     return jsonify(
@@ -3021,6 +3122,8 @@ def api_info():
         cookies  = COOKIES_FILE.exists(),
         base     = str(BASE),
         paused   = not _run.is_set(),
+        frozen   = _frozen,
+        queued   = held,
         aria2    = bool(USE_ARIA2 and ARIA2_EXE.exists()),
         verify   = verify,                    # {running, checked, corrupt, requeued, summary, ...}
         complete = complete,                  # {running, profiles, missing, requeued, summary, detail}
