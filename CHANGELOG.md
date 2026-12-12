@@ -7,6 +7,17 @@ Dates are `YYYY-MM-DD`.
 
 ---
 
+## [Unreleased] — Security
+
+- **Cross-site guard now covers every control endpoint.** `/api/jobs/cancel_all`,
+  `/api/jobs/retry_failed`, `/api/jobs/<id>/retry` and `/api/folder` reject requests from other
+  origins (403), so a random web page can no longer cancel or retry your queue or pop open folders.
+  The dashboard, launcher and `/api/download` (userscript bubble) are unaffected.
+- **`/api/folder` rejects path traversal.** The `profile` field must be a single folder name; values
+  containing `..`, `/`, `\` or `:` now get a 400 instead of resolving outside the downloads folder.
+
+---
+
 ## [1.9.2] — 2026-10-06 — Auto-versioning
 
 - **Maintenance republish** so Tampermonkey reliably offers the update (served `@version` is now

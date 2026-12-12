@@ -217,12 +217,22 @@ IMAGE_EXTS = {"jpg", "jpeg", "png", "webp", "gif", "heic", "bmp"}
 # by a random page — so they require a same-origin request (our own dashboard/launcher).
 _ALLOWED_ORIGINS = (f"http://{HOST}:{PORT}", f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}")
 _CSRF_PROTECTED  = {"/api/shutdown", "/api/pause", "/api/jobs/clear", "/api/blocklist",
-                    "/api/block_poster", "/api/rescan", "/api/recheck", "/api/update_engine"}
+                    "/api/block_poster", "/api/rescan", "/api/recheck", "/api/update_engine",
+                    "/api/jobs/cancel_all", "/api/jobs/retry_failed", "/api/folder"}
+
+def _is_csrf_protected(p: str, m: str) -> bool:
+    if p in _CSRF_PROTECTED:
+        return True
+    if p.startswith("/api/jobs/"):
+        if m == "DELETE":                                   # DELETE /api/jobs/<id>
+            return True
+        if m == "POST" and p.endswith("/retry"):            # POST /api/jobs/<id>/retry
+            return True
+    return False
 
 @app.before_request
 def _csrf_guard():
-    p, m = request.path, request.method
-    protected = (p in _CSRF_PROTECTED) or (m == "DELETE" and p.startswith("/api/jobs/"))
+    protected = _is_csrf_protected(request.path, request.method)
     if not protected:
         return None
     origin = request.headers.get("Origin", "")
@@ -2786,10 +2796,25 @@ def api_library():
     items.sort(key=lambda x: -x["count"])
     return jsonify(items)
 
+def _safe_profile_name(prof) -> bool:
+    """A profile is a single folder name: no '..', no path separators, no drive letters.
+    Empty is fine (means 'open the type folder itself')."""
+    if not isinstance(prof, str):
+        return False
+    if not prof:
+        return True
+    if prof in (".", "..") or ".." in prof:
+        return False
+    if any(c in prof for c in ("/", "\\", ":", "\0")):
+        return False
+    return True
+
 @app.route("/api/folder", methods=["POST"])
 def api_folder():
     d   = request.get_json(silent=True) or {}
     sub = d.get("type", ""); prof = d.get("profile", "")
+    if not _safe_profile_name(prof):
+        return jsonify(error="invalid profile"), 400
     if sub in SUBDIRS:
         target = DL_ROOT / SUBDIRS[sub]
         if prof and (target / prof).is_dir():       # open a specific profile folder
