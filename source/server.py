@@ -1872,11 +1872,36 @@ def _kill_all_workers():
 # then release it all at once. Suspending is reversible and keeps partial progress
 # (the child is literally paused mid-byte via NtSuspendProcess on its whole tree).
 _frozen = False
+_was_paused = False                 # was the run-gate already paused when we froze? (restore on thaw)
+_freeze_lock = threading.RLock()    # serializes the freeze/thaw toggle + per-proc suspend bookkeeping
+_suspended = set()                  # Popen objects currently suspended — dedupe so each is suspended ONCE
+
+def _proc_create_time(pid):
+    """Process creation time as a FILETIME int, or None. Used to reject recycled-PID
+       orphans: a genuine descendant is always created at/after its real ancestor."""
+    import ctypes, ctypes.wintypes as wt
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x0400, False, int(pid)) or k.OpenProcess(0x1000, False, int(pid))
+    if not h:                                          # QUERY_INFORMATION, then QUERY_LIMITED
+        return None
+    try:
+        c = wt.FILETIME(); junk = wt.FILETIME()
+        if not k.GetProcessTimes(h, ctypes.byref(c), ctypes.byref(junk),
+                                 ctypes.byref(junk), ctypes.byref(junk)):
+            return None
+        return (c.dwHighDateTime << 32) | c.dwLowDateTime
+    except Exception:
+        return None
+    finally:
+        k.CloseHandle(h)
 
 def _proc_tree_pids(root_pid):
     """Every PID in a process tree (root + all descendants) via a toolhelp snapshot.
        Needed because a download is bootloader→python→yt-dlp→ffmpeg/aria2: suspending
-       only the root wouldn't stop the child doing the actual network I/O."""
+       only the root wouldn't stop the child doing the actual network I/O.
+       Guards against Windows PID reuse: only descends into a child we can prove was
+       created at/after the root, so a stale parent-link from a recycled PID can't pull
+       an unrelated process into the suspend set."""
     import ctypes, ctypes.wintypes as wt
     class _PE32(ctypes.Structure):
         _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD),
@@ -1899,13 +1924,21 @@ def _proc_tree_pids(root_pid):
             ok = k.Process32Next(snap, ctypes.byref(e))
     finally:
         k.CloseHandle(snap)
+    root_ct = _proc_create_time(root_pid)
     out, stack, seen = [], [int(root_pid)], set()
     while stack:
         pid = stack.pop()
         if pid in seen:
             continue
         seen.add(pid); out.append(pid)
-        stack.extend(kids.get(pid, []))
+        for child in kids.get(pid, []):
+            if child in seen:
+                continue
+            if root_ct is not None:                    # drop children that predate our root (recycled PID)
+                cct = _proc_create_time(child)
+                if cct is not None and cct < root_ct:
+                    continue
+            stack.append(child)
     return out
 
 def _suspend_pid(pid, suspend=True):
@@ -1928,29 +1961,63 @@ def _freeze_proc(proc, suspend=True):
         try: _suspend_pid(pid, suspend)
         except Exception: pass
 
-def _freeze_all():
-    global _frozen
-    _frozen = True
-    _run.clear()                                       # hold back any NEW pickups
-    if sys.platform == "win32":
-        with _active_procs_lock: procs = list(_active_procs)
-        for p in procs:
-            try: _freeze_proc(p, True)
+def _do_suspend(proc):
+    """Suspend one worker's tree at most once (idempotent via _suspended)."""
+    if sys.platform != "win32":
+        return
+    with _freeze_lock:
+        if proc in _suspended:
+            return
+        try: _freeze_proc(proc, True)
+        except Exception: pass
+        _suspended.add(proc)
+
+def _do_resume(proc):
+    with _freeze_lock:
+        if proc not in _suspended:
+            return
+        if sys.platform == "win32":
+            try: _freeze_proc(proc, False)
             except Exception: pass
-        _log(f"FROZEN — {len(procs)} in-flight suspended, new downloads held (stacking up)")
-    else:
-        _log("FROZEN — new downloads held (in-flight suspend is Windows-only)")
+        _suspended.discard(proc)
+
+def _suspend_if_frozen(proc):
+    """Called by a worker right after it registers a freshly-spawned child. Closes the
+       race where a job spawns just after _freeze_all took its snapshot: if we're frozen,
+       the new child suspends itself; the _suspended set keeps it from being double-hit."""
+    with _freeze_lock:
+        if _frozen:
+            _do_suspend(proc)
+
+def _freeze_all():
+    global _frozen, _was_paused
+    with _freeze_lock:
+        if _frozen:                                    # idempotent — never double-suspend
+            return
+        _was_paused = not _run.is_set()                # remember a manual Pause so thaw can restore it
+        _frozen = True
+        _run.clear()                                   # hold back any NEW pickups
+        if sys.platform == "win32":
+            with _active_procs_lock: procs = list(_active_procs)
+            for p in procs:
+                _do_suspend(p)
+            _log(f"FROZEN — {len(procs)} in-flight suspended, new downloads held (stacking up)")
+        else:
+            _log("FROZEN — new downloads held (in-flight suspend is Windows-only)")
 
 def _thaw_all():
     global _frozen
-    if sys.platform == "win32":
+    with _freeze_lock:
+        if not _frozen:
+            return
         with _active_procs_lock: procs = list(_active_procs)
-        for p in procs:
-            try: _freeze_proc(p, False)
-            except Exception: pass
-    _frozen = False
-    _run.set()                                         # release the whole stacked-up queue
-    _log("RELEASED — downloads resumed")
+        for p in set(procs) | set(_suspended):         # resume everything we suspended
+            _do_resume(p)
+        _suspended.clear()
+        _frozen = False
+        if not _was_paused:                            # only resume the gate if it wasn't paused before
+            _run.set()
+        _log("RELEASED — downloads resumed" + ("" if not _was_paused else " (left paused — you had it paused)"))
 
 def _pid_alive(pid) -> bool:
     """Does this PID belong to a running process? Windows-safe — never terminates it
@@ -2226,6 +2293,7 @@ def _download_mega(job, jid):
             if jid in _jobs: job.status, job.error = "error", f"couldn't start Mega tool: {exc}"
         _save_state(); return
     _track_worker(proc)
+    _suspend_if_frozen(proc)               # spawned during a freeze? suspend it now
     _log(f"mega start {jid} via {kind} (attempt {attempt}/{MEGA_MAX_ATTEMPTS})")
     with _lock:
         if jid in _jobs: job.speed, job.eta, job.resume_at = "Mega…", "", 0.0
@@ -2234,6 +2302,8 @@ def _download_mega(job, jid):
     last_prog, last_change, outcome, wait_secs = None, time.time(), None, None
     while True:
         rc = proc.poll()
+        if _frozen:
+            last_change = time.time()      # intentionally frozen -> don't let the stall-killer fire
         if _cancelled():
             _kill_tree(proc.pid); _untrack_worker(proc); logf.close()
             try: log_path.unlink()
@@ -2491,6 +2561,7 @@ def _download(jid: str):
         job.status, job.error = "error", f"couldn't start download worker: {exc}"
         _save_state(); return
     _track_worker(proc)                    # registry -> killed on app shutdown (no orphans)
+    _suspend_if_frozen(proc)               # spawned during a freeze? suspend it now (snapshot may have missed it)
 
     last_evt, offset, end_ev = time.time(), 0, None
     dl_files = []                                   # basenames of every file this job completed (for Telegram)
@@ -2750,8 +2821,9 @@ def api_pause():
 def api_freeze():
     """Toggle Freeze: hold ALL downloads (new + in-flight) so you can stack up a
        queue, then release the whole lot at once."""
-    if not _frozen: _freeze_all()
-    else:           _thaw_all()
+    with _freeze_lock:                    # atomic check-and-act: no double-freeze on a double-click
+        if not _frozen: _freeze_all()
+        else:           _thaw_all()
     with _lock:
         held = sum(1 for j in _jobs.values() if j.status in ("queued", "downloading"))
     return jsonify(frozen=_frozen, queued=held)

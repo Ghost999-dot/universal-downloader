@@ -1026,8 +1026,14 @@ function setFrozen(f, queued){
   const pb=document.getElementById("btnPause");
   if(pb){ pb.disabled=_frozen; pb.style.opacity=_frozen?"0.45":""; pb.style.pointerEvents=_frozen?"none":""; }
 }
+let _freezeBusy=false;
 async function toggleFreeze(){
-  try{ const r=await fetch("/api/freeze",{method:"POST"}); const j=await r.json(); setFrozen(j.frozen, j.queued); }catch{}
+  if(_freezeBusy) return;                 // ignore rapid double-clicks (server also serializes this)
+  _freezeBusy=true;
+  const b=document.getElementById("btnFreeze"); if(b) b.disabled=true;
+  try{ const r=await fetch("/api/freeze",{method:"POST"}); const j=await r.json(); setFrozen(j.frozen, j.queued); }
+  catch{}
+  finally{ _freezeBusy=false; if(b) b.disabled=false; }
 }
 
 function setVerify(v){
