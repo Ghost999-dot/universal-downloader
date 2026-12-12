@@ -1,0 +1,5 @@
+# Everything needed to test and build the exe: runtime deps + tooling.
+-r requirements.txt
+pytest==9.2.0
+pyinstaller==6.22.3
+pillow==13.0.0
