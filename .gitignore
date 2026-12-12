@@ -35,7 +35,7 @@ __pycache__/
 source/ytdlp/
 source/cookies.txt
 source/download_archive.txt
-source/make_icon.py
+source/_iconpreview.png
 
 # ─── Local convenience files not meant for the repo ─────────────────
 README.txt
