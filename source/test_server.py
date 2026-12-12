@@ -171,3 +171,42 @@ def test_folder_rejects_traversal(srv, monkeypatch, prof):
     sub = next(iter(srv.SUBDIRS))
     r = srv.app.test_client().post("/api/folder", json={"type": sub, "profile": prof})
     assert r.status_code == 400 and calls == []
+
+
+# ── yt-dlp freshness check (version compare + /api/info wiring; no network) ──
+def test_ver_tuple_and_is_newer(srv):
+    assert srv._ver_tuple("2026.11.03") == (2026, 11, 3)
+    assert srv._ver_tuple("2026.11.03.1") == (2026, 11, 3, 1)
+    assert srv._ver_tuple("") == ()
+    assert srv._ver_tuple("garbage") == ()
+    assert srv._is_newer("2026.12.01", "2026.11.03")
+    assert srv._is_newer("2026.11.03.1", "2026.11.03")      # post-release hotfix
+    assert not srv._is_newer("2026.11.03", "2026.11.03")
+    assert not srv._is_newer("2026.10.01", "2026.11.03")
+    assert not srv._is_newer("", "2026.11.03")              # unknown latest never nags
+    assert not srv._is_newer("2026.12.01", "")
+
+def test_engine_snapshot_flags_update_and_pending(srv, monkeypatch):
+    monkeypatch.setattr(srv, "_ytdlp_age", lambda: ("2026.01.01", 300))
+    monkeypatch.setitem(srv._engine_state, "latest", "2026.12.01")
+    monkeypatch.setitem(srv._engine_state, "installed_pending", "")
+    snap = srv._engine_snapshot()
+    assert snap["ytdlp_update_available"] is True
+    assert snap["ytdlp_pending_restart"] == ""
+    # once the one-click update installed the latest, it's "restart", not "update"
+    monkeypatch.setitem(srv._engine_state, "installed_pending", "2026.12.01")
+    snap = srv._engine_snapshot()
+    assert snap["ytdlp_update_available"] is False
+    assert snap["ytdlp_pending_restart"] == "2026.12.01"
+
+def test_check_engine_update_swallows_network_errors(srv, monkeypatch):
+    def boom(timeout=10): raise OSError("offline")
+    monkeypatch.setattr(srv, "_fetch_latest_ytdlp", boom)
+    srv._check_engine_update()                               # must not raise
+    assert "offline" in srv._engine_state["error"]
+
+def test_api_info_reports_engine_fields(srv):
+    with srv.app.test_client() as c:
+        d = c.get("/api/info").get_json()
+    for k in ("ytdlp_latest", "ytdlp_update_available", "ytdlp_pending_restart"):
+        assert k in d

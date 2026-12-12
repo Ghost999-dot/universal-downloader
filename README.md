@@ -40,6 +40,7 @@ by **[ELO (Ghost999-dot)](https://github.com/Ghost999-dot)**
 | `source/launcher.py` | PyInstaller entry point |
 | `source/icon.ico` | app icon (regenerate with `source/make_icon.py`, needs Pillow) |
 | `source/Build EXE.bat` | one-shot build helper |
+| `.github/workflows/rebuild-on-ytdlp-release.yml` | daily check: rebuilds the exe and publishes a GitHub release whenever a new yt-dlp ships |
 | `userscript.user.js` | the browser userscript (Grabber + Twitter) the app serves at `/userscript.user.js` |
 | `ud-icon.svg` | the logo |
 | `config.example.json` | copy to `config.json` and edit |

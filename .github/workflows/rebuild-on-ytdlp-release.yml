@@ -1,0 +1,127 @@
+# Rebuilds Universal_Downloader.exe whenever a new yt-dlp lands on PyPI.
+#
+# The exe bundles yt-dlp at build time, and extractors break within weeks as sites change,
+# so a stale exe quietly stops working. This checks PyPI once a day; if there's no release
+# for the current yt-dlp yet, it runs the tests, builds the exe on Windows with that exact
+# yt-dlp pinned, and publishes it as a GitHub release tagged  exe-ytdlp-<version>.
+#
+# Run it by hand from the Actions tab (Run workflow); tick "force" to rebuild even if a
+# release for the current yt-dlp already exists (e.g. after changing the app's code).
+name: Rebuild exe on new yt-dlp
+
+on:
+  schedule:
+    - cron: "17 6 * * *"          # daily, 06:17 UTC (off the top of the hour = less queueing)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild even if a release for the current yt-dlp already exists"
+        type: boolean
+        default: false
+
+concurrency:
+  group: rebuild-exe
+  cancel-in-progress: false
+
+permissions:
+  contents: write                  # create the release + upload the exe
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+      build:   ${{ steps.decide.outputs.build }}
+    steps:
+      - name: Latest yt-dlp on PyPI
+        id: latest
+        run: |
+          v=$(curl -fsSL --retry 3 https://pypi.org/pypi/yt-dlp/json | jq -r .info.version)
+          if ! [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "Unexpected version from PyPI: '$v'"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Latest yt-dlp: $v"
+
+      - name: Already built?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: exe-ytdlp-${{ steps.latest.outputs.version }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          if [ "$FORCE" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "Forced rebuild."
+          elif gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "build=false" >> "$GITHUB_OUTPUT"; echo "$TAG already released, nothing to do."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"; echo "No $TAG release yet, building."
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-latest
+    env:
+      YTDLP_VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps (yt-dlp pinned to the new release)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller flask pillow curl_cffi telethon pytest "yt-dlp==$env:YTDLP_VERSION"
+
+      - name: Run tests
+        working-directory: source
+        run: python -m pytest -q test_server.py
+
+      - name: Build exe
+        working-directory: source
+        # same flags as "Build EXE.bat" (minus make_icon.py, which isn't in the repo;
+        # the committed icon.ico is used as-is)
+        run: >
+          python -m PyInstaller --clean --noconfirm --onefile --windowed
+          --name Universal_Downloader
+          --icon icon.ico
+          --add-data "static;static"
+          --add-data "icon.ico;."
+          --collect-all yt_dlp
+          --collect-all curl_cffi
+          --collect-all telethon
+          launcher.py
+
+      - name: Check the bundled yt-dlp version
+        working-directory: source
+        run: |
+          $exe = "dist\Universal_Downloader.exe"
+          if (-not (Test-Path $exe)) { throw "PyInstaller did not produce $exe" }
+          $bundled = python -c "import yt_dlp.version as v; print(v.__version__)"
+          Write-Host "Bundled yt-dlp: $bundled (exe size: $((Get-Item $exe).Length / 1MB) MB)"
+          (Get-FileHash $exe -Algorithm SHA256).Hash | Out-File -Encoding ascii "dist\Universal_Downloader.exe.sha256"
+
+      - name: Publish release
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          TAG="exe-ytdlp-${YTDLP_VERSION}"
+          NOTES="Automated rebuild of Universal_Downloader.exe with **yt-dlp ${YTDLP_VERSION}**.
+
+          Built from \`${GITHUB_SHA::7}\` by the *Rebuild exe on new yt-dlp* workflow.
+          Download the exe, close the running app, and replace your old Universal_Downloader.exe.
+          SHA-256: \`$(cat dist/Universal_Downloader.exe.sha256 | tr -d '\r\n ')\`"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # forced rebuild of an existing tag: swap the assets, keep the release
+            gh release upload "$TAG" dist/Universal_Downloader.exe dist/Universal_Downloader.exe.sha256 --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" dist/Universal_Downloader.exe dist/Universal_Downloader.exe.sha256 \
+              --title "Universal Downloader (yt-dlp ${YTDLP_VERSION})" \
+              --notes "$NOTES" --target "$GITHUB_SHA" --latest
+          fi

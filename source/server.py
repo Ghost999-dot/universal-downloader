@@ -113,6 +113,7 @@ _DEFAULT_CFG = {
     "mega_stall_minutes": 3,        # no transfer progress this long mid-download = quota-stalled
     "mega_max_attempts": 24,        # give up after this many quota-wait cycles
     "mega_default_wait_minutes": 180,  # fallback wait if Mega doesn't state a time (it usually says ~3h)
+    "check_engine_updates": True,   # ask PyPI (on launch + every 12h) whether a newer yt-dlp exists
     "port": 9898,
     "debug": False,             # write debug.log for troubleshooting
 }
@@ -134,6 +135,7 @@ BLOCK_KEYWORDS = [str(k).lower() for k in (_cfg.get("block_keywords") or [])]
 BLOCK_WORDS    = [str(k).lower() for k in (_cfg.get("block_words") or [])]
 BLOCK_POSTERS  = {str(p).lower() for p in (_cfg.get("block_posters") or [])}
 USE_ARIA2      = bool(_cfg.get("use_aria2", True))
+CHECK_ENGINE_UPDATES = bool(_cfg.get("check_engine_updates", True))
 FRAG_CONC      = max(1, int(_cfg.get("concurrent_fragments", 4)))
 MAX_SIZE_BYTES = int(float(_cfg.get("max_size_gb", 0) or 0) * (1024 ** 3))   # 0 = no cap
 DEFAULT_EST_BYTES = 50_000_000      # size guess for a not-yet-probed job (matches the prioritizer)
@@ -2525,6 +2527,8 @@ def start_background():
     _spawn("integrity", _integrity_watch)      # corrupt-file scans when idle
     _spawn("tag_sweeper", _tag_sweeper)        # purges TS/Trans by #tags
     _spawn("watchdog", _watchdog, register=False)   # respawns any dead registered thread
+    if CHECK_ENGINE_UPDATES:
+        _spawn("engine_check", _engine_update_watch, register=False)   # PyPI: newer yt-dlp?
     if TG_ENABLED:
         _spawn("telegram", _telegram_worker, register=False)   # pushes finished files to Telegram
     _log(f"started v{VERSION} — restored {len(_jobs)} jobs")
@@ -2932,6 +2936,73 @@ def _ytdlp_age():
     except Exception:
         return ver, None
 
+# ── yt-dlp freshness: compare the loaded engine against the latest release on PyPI ──
+_PYPI_YTDLP = "https://pypi.org/pypi/yt-dlp/json"
+_ENGINE_CHECK_EVERY = 12 * 3600                    # recheck twice a day for long-running sessions
+_engine_lock = threading.Lock()
+_engine_state = {"latest": "", "checked_at": 0.0, "error": "", "installed_pending": ""}
+
+def _ver_tuple(v):
+    """'2026.11.03' / '2026.11.03.1' -> (2026, 11, 3, 1). Non-numeric parts are dropped,
+       so a garbage string compares as () and never claims to be newer."""
+    out = []
+    for part in str(v or "").strip().split("."):
+        m = re.match(r"\d+", part)
+        if not m:
+            break
+        out.append(int(m.group(0)))
+    return tuple(out)
+
+def _is_newer(latest, current):
+    lt, ct = _ver_tuple(latest), _ver_tuple(current)
+    return bool(lt) and bool(ct) and lt > ct
+
+def _fetch_latest_ytdlp(timeout=10):
+    """Latest yt-dlp version string from PyPI (raises on network/parse failure)."""
+    req = urllib.request.Request(_PYPI_YTDLP, headers={"User-Agent": "universal-downloader",
+                                                       "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    ver = str((data.get("info") or {}).get("version") or "").strip()
+    if not _ver_tuple(ver):
+        raise ValueError(f"unexpected version from PyPI: {ver!r}")
+    return ver
+
+def _check_engine_update():
+    """One PyPI lookup; updates _engine_state. Never raises (it runs on a bare thread)."""
+    try:
+        latest = _fetch_latest_ytdlp()
+        with _engine_lock:
+            _engine_state.update(latest=latest, checked_at=time.time(), error="")
+        cur = _ytdlp_age()[0]
+        if _is_newer(latest, cur):
+            _log(f"engine: yt-dlp {latest} is available (running {cur})")
+    except Exception as e:
+        with _engine_lock:
+            _engine_state.update(checked_at=time.time(), error=str(e)[:200])
+
+def _engine_update_watch():
+    """Check on launch, then every _ENGINE_CHECK_EVERY. Off when check_engine_updates=false."""
+    while True:
+        _check_engine_update()
+        time.sleep(_ENGINE_CHECK_EVERY)
+
+def _engine_snapshot():
+    """What /api/info reports about engine freshness."""
+    cur = _ytdlp_age()[0]
+    with _engine_lock:
+        st = dict(_engine_state)
+    pending = st["installed_pending"]
+    # an update already installed into ytdlp/ (needs a restart) counts as handled
+    target = pending if _ver_tuple(pending) > _ver_tuple(cur) else cur
+    return dict(
+        ytdlp_latest = st["latest"],
+        ytdlp_update_available = _is_newer(st["latest"], target),
+        ytdlp_pending_restart = pending if _is_newer(pending, cur) else "",
+        ytdlp_checked_at = round(st["checked_at"]) or None,
+        ytdlp_check_error = st["error"],
+    )
+
 @app.route("/api/info")
 def api_info():
     with _verify_lock:
@@ -2944,6 +3015,7 @@ def api_info():
         version  = VERSION,
         ytdlp_version = yv,
         ytdlp_age_days = yage,
+        **_engine_snapshot(),                 # latest on PyPI, update_available, pending_restart
         cookies_browser = COOKIES_BROWSER or "",
         ffmpeg   = FFMPEG_EXE.exists(),
         cookies  = COOKIES_FILE.exists(),
@@ -2994,6 +3066,8 @@ def api_update_engine():
         m = re.search(r"Successfully installed yt[-_]dlp-([0-9.]+)", out)
         if m:
             _log(f"engine updated -> yt-dlp {m.group(1)}")
+            with _engine_lock:
+                _engine_state["installed_pending"] = m.group(1)
             return jsonify(ok=True, version=m.group(1),
                            message=f"Updated to yt-dlp {m.group(1)} — restart the app to load it.")
         return jsonify(ok=True, message="yt-dlp is already up to date.")

@@ -7,14 +7,25 @@ Dates are `YYYY-MM-DD`.
 
 ---
 
-## [Unreleased] — Security
+## [Unreleased]
 
+### Security
 - **Cross-site guard now covers every control endpoint.** `/api/jobs/cancel_all`,
   `/api/jobs/retry_failed`, `/api/jobs/<id>/retry` and `/api/folder` reject requests from other
   origins (403), so a random web page can no longer cancel or retry your queue or pop open folders.
   The dashboard, launcher and `/api/download` (userscript bubble) are unaffected.
 - **`/api/folder` rejects path traversal.** The `profile` field must be a single folder name; values
   containing `..`, `/`, `\` or `:` now get a 400 instead of resolving outside the downloads folder.
+
+### Engine freshness
+- **yt-dlp update check.** On launch (and every 12 h after) the app asks PyPI for the latest yt-dlp.
+  The engine badge in the header now says `⬆ <version>` when a newer one is out, `restart to load` once
+  the one-click update has installed it, and turns green when you're current regardless of age. Turn it
+  off with `"check_engine_updates": false` in `config.json`. `/api/info` gains `ytdlp_latest`,
+  `ytdlp_update_available`, `ytdlp_pending_restart`, `ytdlp_checked_at`, `ytdlp_check_error`.
+- **Auto-rebuilt exe.** A scheduled GitHub Action checks PyPI daily and, when a new yt-dlp lands, runs
+  the tests, builds `Universal_Downloader.exe` on Windows with that yt-dlp pinned, and publishes it as a
+  release tagged `exe-ytdlp-<version>` (with a SHA-256). Can also be run by hand, with a force option.
 
 ---
 

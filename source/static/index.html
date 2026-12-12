@@ -904,14 +904,27 @@ async function loadInfo(){
     c.textContent=i.cookies?"cookies ✓":"cookies —"; c.className="pill "+(i.cookies?"ok":"");
     if(i.cookies_browser){ c.textContent="cookies ✓ +"+i.cookies_browser; c.title="Also pulling live cookies from your "+i.cookies_browser+" browser"; }
     const yt=document.getElementById("pillYtdlp");
-    if(i.ytdlp_version){
+    if(i.ytdlp_version && !_engineUpdating){
       const age=i.ytdlp_age_days, stale=(age!=null&&age>30);
       yt.style.display="";
-      yt.textContent="yt-dlp "+i.ytdlp_version+(age!=null?" · "+age+"d":"");
-      yt.className="pill "+(stale?"no":"ok");
-      yt.title=(stale
-        ? "yt-dlp is "+age+" days old — sites may start failing. "
-        : "yt-dlp extractor engine ("+age+"d old). ")+"Click to update to the latest.";
+      if(i.ytdlp_pending_restart){
+        yt.textContent="yt-dlp "+i.ytdlp_pending_restart+" · restart to load";
+        yt.className="pill ok";
+        yt.title="yt-dlp "+i.ytdlp_pending_restart+" is installed. Restart the app to switch over from "+i.ytdlp_version+".";
+      } else if(i.ytdlp_update_available){
+        yt.textContent="yt-dlp "+i.ytdlp_version+" · ⬆ "+i.ytdlp_latest;
+        yt.className="pill no";
+        yt.title="yt-dlp "+i.ytdlp_latest+" is out (you're on "+i.ytdlp_version+(age!=null?", "+age+"d old":"")+"). Click to update.";
+      } else {
+        yt.textContent="yt-dlp "+i.ytdlp_version+(age!=null?" · "+age+"d":"");
+        // latest known and we match it -> fresh regardless of age; unknown -> fall back to age
+        const fresh = i.ytdlp_latest ? true : !stale;
+        yt.className="pill "+(fresh?"ok":"no");
+        yt.title=(i.ytdlp_latest
+          ? "yt-dlp is up to date (latest is "+i.ytdlp_latest+"). "
+          : (stale ? "yt-dlp is "+age+" days old — sites may start failing. "
+                   : "yt-dlp extractor engine ("+age+"d old). "))+"Click to update to the latest.";
+      }
     }
     document.getElementById("pillAria2").style.display = i.aria2 ? "" : "none";
     renderTelegram(i.telegram);
