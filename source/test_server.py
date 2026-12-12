@@ -114,3 +114,60 @@ def test_csrf_protected_set(srv):
     assert "/api/shutdown" in srv._CSRF_PROTECTED
     assert "/api/pause" in srv._CSRF_PROTECTED
     assert "/api/download" not in srv._CSRF_PROTECTED   # must stay open for the userscript
+
+
+# ── CSRF guard: cross-site pages can't drive job control or open folders ──
+EVIL = {"Origin": "https://evil.example"}
+
+@pytest.mark.parametrize("path", [
+    "/api/jobs/cancel_all",
+    "/api/jobs/retry_failed",
+    "/api/jobs/abc123/retry",
+    "/api/folder",
+])
+def test_csrf_blocks_cross_origin(srv, path):
+    r = srv.app.test_client().post(path, json={}, headers=EVIL)
+    assert r.status_code == 403
+
+def test_csrf_protected_routes_listed(srv):
+    for p in ("/api/jobs/cancel_all", "/api/jobs/retry_failed", "/api/folder"):
+        assert p in srv._CSRF_PROTECTED
+    assert srv._is_csrf_protected("/api/jobs/abc123/retry", "POST")
+    assert srv._is_csrf_protected("/api/jobs/abc123", "DELETE")
+    assert not srv._is_csrf_protected("/api/download", "POST")   # userscript bubble stays open
+
+def test_csrf_allows_same_origin_folder(srv, monkeypatch):
+    calls = []
+    monkeypatch.setattr(srv.subprocess, "Popen", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(srv.sys, "platform", "linux")
+    origin = {"Origin": f"http://127.0.0.1:{srv.PORT}"}
+    r = srv.app.test_client().post("/api/folder", json={}, headers=origin)
+    assert r.status_code == 200 and len(calls) == 1
+
+
+# ── /api/folder: profile must be a single folder name (no traversal) ──
+@pytest.mark.parametrize("prof,ok", [
+    ("", True),
+    ("someuser", True),
+    ("some_user-2", True),
+    ("..", False),
+    ("../..", False),
+    ("..\\..\\Windows", False),
+    ("a/b", False),
+    ("a\\b", False),
+    ("C:", False),
+    ("foo..bar", False),
+    (None, False),
+    (123, False),
+])
+def test_safe_profile_name(srv, prof, ok):
+    assert srv._safe_profile_name(prof) is ok
+
+@pytest.mark.parametrize("prof", ["..", "../../etc", "..\\..", "a/b"])
+def test_folder_rejects_traversal(srv, monkeypatch, prof):
+    calls = []
+    monkeypatch.setattr(srv.subprocess, "Popen", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(srv.sys, "platform", "linux")
+    sub = next(iter(srv.SUBDIRS))
+    r = srv.app.test_client().post("/api/folder", json={"type": sub, "profile": prof})
+    assert r.status_code == 400 and calls == []
