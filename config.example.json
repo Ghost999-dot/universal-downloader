@@ -56,6 +56,7 @@
   "mega_stall_minutes": 3,
   "mega_max_attempts": 24,
   "mega_default_wait_minutes": 180,
+  "check_engine_updates": true,
   "port": 9898,
   "debug": false
 }

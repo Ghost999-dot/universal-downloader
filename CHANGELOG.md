@@ -7,6 +7,19 @@ Dates are `YYYY-MM-DD`.
 
 ---
 
+## [Unreleased] — Engine freshness
+
+- **yt-dlp update check.** On launch (and every 12 h after) the app asks PyPI for the latest yt-dlp.
+  The engine badge in the header now says `⬆ <version>` when a newer one is out, `restart to load` once
+  the one-click update has installed it, and turns green when you're current regardless of age. Turn it
+  off with `"check_engine_updates": false` in `config.json`. `/api/info` gains `ytdlp_latest`,
+  `ytdlp_update_available`, `ytdlp_pending_restart`, `ytdlp_checked_at`, `ytdlp_check_error`.
+- **Auto-rebuilt exe.** A scheduled GitHub Action checks PyPI daily and, when a new yt-dlp lands, runs
+  the tests, builds `Universal_Downloader.exe` on Windows with that yt-dlp pinned, and publishes it as a
+  release tagged `exe-ytdlp-<version>` (with a SHA-256). Can also be run by hand, with a force option.
+
+---
+
 ## [1.9.2] — 2026-10-06 — Auto-versioning
 
 - **Maintenance republish** so Tampermonkey reliably offers the update (served `@version` is now
