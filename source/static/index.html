@@ -346,11 +346,127 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 </head>
 <body>
 
+<style>
+ .faceswitch{display:flex;gap:6px;margin-left:16px}
+ .faceswitch .face{background:#14101f;color:#b9b3d6;border:1px solid #2a2340;border-radius:9px;
+   padding:7px 13px;font-size:13px;font-weight:600;cursor:pointer}
+ .faceswitch .face.on{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;border-color:transparent}
+ #libFace{position:fixed;inset:0;background:var(--bg);z-index:60;display:none;flex-direction:column;overflow:hidden}
+ body.mode-lib #libFace{display:flex}
+ #libFace .libtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;
+   border-bottom:1px solid #1c1730;background:#0c0a16}
+ #libFace .libtop .ttl{font-size:16px;font-weight:700;color:var(--accent-ink);margin-right:4px}
+ #libFace input,#libFace select{background:#14101f;color:#eee;border:1px solid #2a2340;border-radius:8px;
+   padding:7px 9px;font-size:13px}
+ #libFace input#triQ{min-width:180px}
+ #libFace .btn{background:#1b1630;color:#dcd6f5;border:1px solid #2a2340;border-radius:8px;padding:7px 12px;
+   font-size:13px;font-weight:600;cursor:pointer}
+ #libFace .btn.go{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;border-color:transparent}
+ #libFace .sum{font-size:12px;color:#8f88ab;margin-left:auto}
+ #libGrid{flex:1;overflow:auto;padding:14px;display:grid;gap:12px;
+   grid-template-columns:repeat(auto-fill,minmax(210px,1fr));align-content:start;grid-auto-rows:min-content}
+ .vcard{background:#0f0c1a;border:1px solid #221c38;border-radius:10px;overflow:hidden;position:relative;
+   display:block;align-self:start}
+ .vcard .lvthumb{position:relative;width:100%;height:158px;background:#000;cursor:pointer;overflow:hidden;display:block}
+ .vcard .lvthumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+ .vcard .lvdur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.72);color:#fff;font-size:11px;
+   padding:1px 6px;border-radius:5px}
+ .vcard .lvbadges{position:absolute;left:6px;top:6px;display:flex;gap:5px;flex-wrap:wrap;z-index:3}
+ .lvbdg{font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;color:#fff}
+ .lvbdg.dick{background:#1f8a3b}.lvbdg.nodick{background:#444}.lvbdg.unk{background:#5a4a1f;color:#ffdf9c}
+ .lvbdg.dildo{background:#b02a2a}
+ .vcard .lvmeta{padding:8px 9px;display:flex;flex-direction:column;gap:3px}
+ .vcard .lvnm{font-size:12px;color:#d7d2ea;line-height:1.25;max-height:2.6em;overflow:hidden}
+ .vcard .lvsub{font-size:11px;color:#8f88ab;display:flex;justify-content:space-between}
+ .vcard .lvacts{display:flex;gap:6px;padding:0 9px 9px}
+ .vcard .lvacts button{flex:1;font-size:12px;padding:6px;border-radius:7px;border:0;cursor:pointer;font-weight:600}
+ .vcard .lvpvbtn{background:#241d3c;color:#cfc7f0}.vcard .lvdel{background:#3a1620;color:#ff9db0}
+ .vcard.sel{outline:3px solid var(--accent-2);outline-offset:-2px}
+ .vcard .lvpick{position:absolute;right:7px;top:7px;width:22px;height:22px;z-index:4;cursor:pointer;accent-color:var(--accent-2)}
+ #triMore{grid-column:1/-1;text-align:center;padding:16px;color:#8f88ab}
+ #libPv{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:70;display:none;
+   flex-direction:column;align-items:center;justify-content:center;gap:10px}
+ body.pv-open #libPv{display:flex}
+ #libPv video{max-width:94vw;max-height:78vh;border-radius:10px;background:#000}
+ #libPv .pvbar{display:flex;gap:10px;align-items:center;color:#ccc;font-size:13px;flex-wrap:wrap;justify-content:center}
+ #libPv .pvbar button{font-size:14px;padding:9px 16px;border-radius:9px;border:0;cursor:pointer;font-weight:700}
+ #libPv .pvdel{background:#b71c1c;color:#fff}#libPv .pvnext{background:#241d3c;color:#cfc7f0}
+ #libPv .pvclose{background:#333;color:#ccc}
+ #libPv .pvname{max-width:90vw;color:#bbb;font-size:12px;text-align:center;word-break:break-all}
+</style>
+
+<section id="libFace">
+  <div class="libtop">
+    <button class="btn" onclick="setFace('dl')" style="font-weight:700" title="Back to the downloader">⬅ Downloader</button>
+    <span class="ttl">🔞 Library · Triage</span>
+    <input id="triQ" placeholder="search filename…" oninput="triDebounced()">
+    <select id="triCreator" onchange="triLoad(true)"><option value="">All creators</option></select>
+    <select id="triDick" onchange="triLoad(true)">
+      <option value="any">Dick: any</option>
+      <option value="yes">Has a dick ✓</option>
+      <option value="no">No dick ✗</option>
+    </select>
+    <select id="triTagged" onchange="triLoad(true)">
+      <option value="any">All</option>
+      <option value="mine_no">🆕 Not taught by me</option>
+      <option value="yes">Checked</option>
+      <option value="no">Not checked</option>
+    </select>
+    <select id="triSort" onchange="triLoad(true)">
+      <option value="new">Newest</option>
+      <option value="old">Oldest</option>
+      <option value="dick">Dick score</option>
+      <option value="size">Largest</option>
+      <option value="name">Name</option>
+    </select>
+    <button class="btn go" id="triTagBtn" onclick="triStartTag()">⚙ Tag now</button>
+    <button class="btn" id="triLearnBtn" onclick="triLearnNow()" title="Turn your real/dildo/none picks into training data and retrain the checker now">🧠 Train from my picks</button>
+    <span class="sum" id="triLearn" style="margin-left:0;color:#b9a9e8"></span>
+    <button class="btn" id="triSelBtn" style="display:none;background:#3a1620;color:#ff9db0;border-color:#5a2230"
+            onclick="triDeleteSelected()">🗑 Delete selected (<span id="triSelN">0</span>)</button>
+    <button class="btn" id="triClrBtn" style="display:none" onclick="triClearSel()">clear</button>
+    <button class="btn" id="triDelCreatorBtn" style="display:none;background:#4a1020;color:#ff9db0;border-color:#6a1a2e"
+            onclick="triDeleteCreator()">🗑 Delete whole folder</button>
+    <span class="sum" id="triSum">…</span>
+  </div>
+  <div id="libGrid"><div id="triMore">loading…</div></div>
+</section>
+
+<div id="libPv">
+  <div class="pvname" id="pvName"></div>
+  <video id="pvVid" controls autoplay muted playsinline preload="auto"></video>
+  <div id="pvFallback" style="display:none;color:#e6e0f5;text-align:center;max-width:92vw;padding:24px">
+    <div style="font-size:15px;margin-bottom:12px">⚠ This clip didn't start streaming in time (the server was busy). Try again, or open it instantly in your video player:</div>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+      <button class="pvnext" style="background:#51087E;color:#fff" onclick="pvRetry()">↻ Retry</button>
+      <button class="pvnext" onclick="pvOpenPlayer()">▶ Open in player</button>
+      <a id="pvOpenTab" class="pvnext" style="text-decoration:none;padding:9px 16px;border-radius:9px" target="_blank" rel="noopener">↗ Open in browser tab</a>
+    </div>
+  </div>
+  <div class="pvbar" id="pvLabelBar">
+    <span style="color:#9a93b5;font-size:12px;align-self:center">Teach the checker →</span>
+    <button class="pvnext" style="background:#1f8a3b;color:#fff" onclick="pvLabel('real')" title="This is a real dick (key 1)">✓ Real dick (1)</button>
+    <button class="pvnext" style="background:#b02a2a;color:#fff" onclick="pvLabel('dildo')" title="This is a dildo/toy (key 2)">🔸 Dildo (2)</button>
+    <button class="pvnext" style="background:#555;color:#fff" onclick="pvLabel('none')" title="No dick here (key 3)">✗ No dick (3)</button>
+  </div>
+  <div class="pvbar">
+    <button class="pvdel" onclick="pvDelete()">🗑 Delete (D)</button>
+    <button class="pvnext" onclick="pvNav(1)">Next →</button>
+    <button class="pvnext" onclick="pvOpenPlayer()" title="Open this clip in your default video player">▶ Player</button>
+    <button class="pvclose" onclick="triClose()">Close (Esc)</button>
+    <span id="pvInfo"></span>
+  </div>
+</div>
+
 <div class="topbar">
   <div class="logo">
     <div class="logo-arrow">⬇</div>
     Universal Downloader
     <span class="logo-sub" id="verTag">local</span>
+  </div>
+  <div class="faceswitch">
+    <button id="faceDl"  class="face on" onclick="setFace('dl')">⬇ Downloader</button>
+    <button id="faceLib" class="face"    onclick="setFace('lib')">🔞 Library</button>
   </div>
   <div class="spacer"></div>
   <div class="env">
@@ -1102,6 +1218,353 @@ async function openProfile(i){
 loadLibrary(); scheduleSlow();
 function onFmtChange(){document.getElementById("chkAudio").checked=document.getElementById("selFmt").value==="mp3";}
 function onAudioToggle(){if(document.getElementById("chkAudio").checked)document.getElementById("selFmt").value="mp3";}
+</script>
+
+<script>
+/* ===== Face 2 — Library / Triage ===== */
+const _tri={items:[],off:0,total:0,busy:false,done:false,pv:-1,statusTimer:null,sel:new Set(),idxT:null};
+function setFace(m){
+  const lib=m==='lib';
+  document.body.classList.toggle('mode-lib',lib);
+  document.getElementById('faceLib').classList.toggle('on',lib);
+  document.getElementById('faceDl').classList.toggle('on',!lib);
+  try{localStorage.setItem('ud_face',m);}catch(e){}
+  if(lib){ if(!_tri.items.length) triLoad(true); triStatus(); }
+  else if(_tri.statusTimer){clearTimeout(_tri.statusTimer);_tri.statusTimer=null;}
+}
+let _triT=null;
+function triDebounced(){clearTimeout(_triT);_triT=setTimeout(()=>triLoad(true),300);}
+function _triParams(){
+  const p=new URLSearchParams();
+  p.set('q',document.getElementById('triQ').value.trim());
+  p.set('creator',document.getElementById('triCreator').value);
+  p.set('dick',document.getElementById('triDick').value);
+  const tg=document.getElementById('triTagged').value;
+  if(tg==='mine_no'){ p.set('reviewed','no'); p.set('tagged','any'); }   // hide clips I've taught
+  else p.set('tagged',tg);
+  p.set('sort',document.getElementById('triSort').value);
+  p.set('offset',_tri.off);p.set('limit',60);
+  return p.toString();
+}
+async function triLoad(reset){
+  if(_tri.busy)return;_tri.busy=true;
+  if(reset){_tri.off=0;_tri.done=false;_tri.items=[];
+    document.getElementById('libGrid').innerHTML='<div id="triMore">loading…</div>';}
+  try{
+    const r=await fetch('/api/library2?'+_triParams());
+    if(!r.ok)throw 0;
+    const j=await r.json();
+    // creators dropdown (once)
+    const cs=document.getElementById('triCreator');
+    if(cs.options.length<=1 && j.creators){for(const c of j.creators){const o=document.createElement('option');o.value=c;o.textContent=c;cs.appendChild(o);}}
+    _tri.total=j.total;
+    const start=_tri.items.length;
+    _tri.items=_tri.items.concat(j.items);
+    _tri.off=_tri.items.length;
+    if(j.items.length<j.limit||_tri.items.length>=j.total)_tri.done=true;
+    triRender(j.items, start>0);
+    const s=j.summary||{};
+    if(j.indexing){
+      document.getElementById('triSum').textContent='⏳ Indexing library (one-time scan)… '+(s.videos||0)+' found';
+      if(_tri.items.length===0)
+        document.getElementById('libGrid').innerHTML='<div id="triMore">⏳ Indexing your library for the first time — a ~minute for 40k videos. This fills in automatically…</div>';
+      clearTimeout(_tri.idxT);_tri.idxT=setTimeout(()=>triLoad(true),2500);
+    } else {
+      document.getElementById('triSum').textContent=
+        `${s.videos||0} videos · ${s.tagged||0} checked · ${s.dick||0} with a dick · showing ${_tri.items.length}/${_tri.total}`;
+    }
+    const _cr=document.getElementById('triCreator').value;
+    const _db=document.getElementById('triDelCreatorBtn');
+    if(_cr&&!j.indexing){_db.style.display='';_db.textContent=`🗑 Delete whole "${_cr}" folder (${_tri.total})`;}
+    else _db.style.display='none';
+  }catch(e){
+    document.getElementById('libGrid').innerHTML=
+      '<div id="triMore">Library API not found — rebuild the app (server.py changed) to enable this face.</div>';
+    _tri.done=true;
+  }
+  _tri.busy=false;
+}
+function _fmtDur(s){s=Math.round(s||0);if(!s)return'';const m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}
+function _fmtSz(b){if(!b)return'';const g=b/1073741824;if(g>=1)return g.toFixed(1)+'G';return Math.round(b/1048576)+'M';}
+function _badges(it){
+  let h='';
+  if(!it.tagged){h+='<span class="lvbdg unk">? not checked</span>';}
+  else{const d=it.dick||{};
+    if(d.present)h+=`<span class="lvbdg dick">DICK ✓ ${Math.round((d.score||0)*100)}%</span>`;
+    else h+='<span class="lvbdg nodick">no dick</span>';
+    if((it.dildo||{}).present)h+='<span class="lvbdg dildo">dildo</span>';}
+  return h;
+}
+function triRender(items, append){
+  const g=document.getElementById('libGrid');
+  const more=document.getElementById('triMore');
+  if(!append)g.innerHTML='';
+  const base=append?(_tri.items.length-items.length):0;
+  const frag=document.createDocumentFragment();
+  items.forEach((it,k)=>{
+    const i=base+k;
+    const el=document.createElement('div');el.className='vcard'+(_tri.sel.has(it.rel)?' sel':'');el.dataset.rel=it.rel;
+    el.innerHTML=
+      `<div class="lvthumb" onclick="triPreview(${i})">
+         <input type="checkbox" class="lvpick" ${_tri.sel.has(it.rel)?'checked':''}
+                onclick="event.stopPropagation();triToggleSel('${encodeURIComponent(it.rel)}',this)">
+         <img loading="lazy" src="/thumb/${encodeURI(it.rel)}" data-turl="/thumb/${encodeURI(it.rel)}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)">
+         <div class="lvbadges">${_badges(it)}</div>
+         ${it.duration?`<div class="lvdur">${_fmtDur(it.duration)}</div>`:''}
+       </div>
+       <div class="lvmeta">
+         <div class="lvnm">${(it.rel.split('/').pop()||'')}</div>
+         <div class="lvsub"><span>${it.creator||''}</span><span>${_fmtSz(it.size)}</span></div>
+       </div>
+       <div class="lvacts">
+         <button class="lvpvbtn" onclick="triPreview(${i})">▶ Preview</button>
+         <button class="lvdel" onclick="triDelete('${encodeURIComponent(it.rel)}',this)">🗑 Delete</button>
+       </div>`;
+    frag.appendChild(el);
+  });
+  if(more&&!append)more.remove();
+  g.appendChild(frag);
+  if(!_tri.done){const m=document.createElement('div');m.id='triMore';m.textContent='scroll for more…';g.appendChild(m);}
+}
+document.getElementById('libGrid').addEventListener('scroll',function(){
+  const g=this;
+  if(!_tri.busy&&!_tri.done&&g.scrollTop+g.clientHeight>g.scrollHeight-400)triLoad(false);
+});
+async function triDelete(relEnc,btn){
+  const rel=decodeURIComponent(relEnc);
+  try{
+    const r=await fetch('/api/triage/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel})});
+    const j=await r.json();
+    if(j.deleted&&j.deleted.includes(rel)){
+      const card=btn?btn.closest('.vcard'):document.querySelector(`.vcard[data-rel="${CSS.escape(rel)}"]`);
+      if(card)card.remove();
+      _tri.items=_tri.items.filter(x=>x.rel!==rel);
+      _tri.sel.delete(rel);_triSelUI();
+      if(typeof toast==='function')toast('🗑 Sent to Recycle Bin');
+    }
+  }catch(e){}
+}
+function _triSelUI(){
+  const n=_tri.sel.size;
+  document.getElementById('triSelBtn').style.display=n?'':'none';
+  document.getElementById('triClrBtn').style.display=n?'':'none';
+  document.getElementById('triSelN').textContent=n;
+}
+function triToggleSel(relEnc,cb){
+  const rel=decodeURIComponent(relEnc);
+  if(cb.checked)_tri.sel.add(rel);else _tri.sel.delete(rel);
+  const card=cb.closest('.vcard');if(card)card.classList.toggle('sel',cb.checked);
+  _triSelUI();
+}
+function triClearSel(){
+  _tri.sel.clear();
+  document.querySelectorAll('#libGrid .vcard.sel').forEach(c=>{c.classList.remove('sel');const cb=c.querySelector('.lvpick');if(cb)cb.checked=false;});
+  _triSelUI();
+}
+async function triDeleteSelected(){
+  const rels=[..._tri.sel];if(!rels.length)return;
+  if(!confirm('Send '+rels.length+' file(s) to the Recycle Bin?'))return;
+  try{
+    const r=await fetch('/api/triage/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rels})});
+    const j=await r.json();const del=new Set(j.deleted||[]);
+    _tri.items=_tri.items.filter(x=>!del.has(x.rel));
+    del.forEach(rel=>{const c=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(rel)}"]`);if(c)c.remove();_tri.sel.delete(rel);});
+    _triSelUI();
+    if(typeof toast==='function')toast('🗑 '+del.size+' sent to Recycle Bin');
+  }catch(e){}
+}
+async function triDeleteCreator(){
+  const cr=document.getElementById('triCreator').value;if(!cr)return;
+  if(!confirm(`Send the ENTIRE "${cr}" folder (${_tri.total} videos) to the Recycle Bin?\nThis clears it off your PC — recoverable from the Recycle Bin.`))return;
+  try{
+    const r=await fetch('/api/triage/delete_creator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({creator:cr})});
+    const j=await r.json();
+    if(j.ok){
+      if(typeof toast==='function')toast(`🗑 Deleted "${cr}" (${j.removed||0} files) → Recycle Bin`);
+      const sel=document.getElementById('triCreator');
+      [...sel.options].forEach(o=>{if(o.value===cr)o.remove();});
+      sel.value='';
+      triLoad(true);
+    }else{ if(typeof toast==='function')toast('⚠ '+(j.error||'failed')); else alert(j.error||'failed'); }
+  }catch(e){}
+}
+// Free the browser's ~6 connections-per-host for the video: a grid full of still-loading
+// thumbnails can otherwise starve the /media request so it never even starts (readyState 0).
+function _pauseThumbs(){
+  document.querySelectorAll('#libGrid .vcard img').forEach(im=>{
+    if(!im.complete){const s=im.getAttribute('src');if(s){im.dataset.psrc=s;im.removeAttribute('src');}}
+  });
+}
+function _resumeThumbs(){
+  document.querySelectorAll('#libGrid .vcard img[data-psrc]').forEach(im=>{
+    im.setAttribute('src',im.dataset.psrc);im.removeAttribute('data-psrc');
+  });
+}
+// /thumb returns 404 for a not-yet-generated poster (it won't block on ffmpeg). The request to it
+// already bumped that clip to the front of the server's warmer queue, so just re-request a few
+// times with backoff — by then the warmer has made it. These requests are instant (cached jpg or
+// fast 404), so they never tie up the browser's connection slots the way the old blocking route did.
+function _thumbRetry(img){
+  const t=(parseInt(img.dataset.try||'0',10))+1; img.dataset.try=t;
+  img.style.opacity=.15;
+  if(t>9) return;                              // give up (file may be gone/corrupt)
+  const base=img.dataset.turl; if(!base) return;
+  const delay=Math.min(1000+t*700, 6000);      // 1.7s, 2.4s … up to 6s
+  setTimeout(()=>{
+    if(!document.body.classList.contains('mode-lib')) return;   // left the Library
+    if(img.dataset.psrc!==undefined) return;    // a preview paused this thumb — leave it
+    img.src=base+'?r='+t+'_'+Date.now();        // re-request fresh (warmer likely done by now)
+  }, delay);
+}
+function triPreview(i){
+  const it=_tri.items[i];if(!it)return;_tri.pv=i;
+  document.body.classList.add('pv-open');
+  _pauseThumbs();
+  const url='/media/'+encodeURI(it.rel);
+  const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
+  document.getElementById('pvOpenTab').href=url;
+  v.poster='/thumb/'+encodeURI(it.rel);   // show the cached frame INSTANTLY while bytes load
+  fb.style.display='none';v.style.display='';
+  // Only fall back when the browser GENUINELY can't play this clip. A single network stall or an
+  // aborted range request (common while big downloads hammer the single-threaded server) is
+  // transient — retry it a few times before ever showing the fallback. Only a browser that lacks
+  // the H.264 decoder outright gets the fallback immediately.
+  const canH264 = v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== '';
+  const MAX_RETRY = 3;
+  const stale=()=>!document.body.classList.contains('pv-open')||_tri.pv!==i;
+  const showFb=()=>{clearTimeout(_tri.pvWatch);if(!stale()){try{v.pause();}catch(e){}v.style.display='none';fb.style.display='block';}};
+  const hideFb=()=>{clearTimeout(_tri.pvWatch);if(stale())return;fb.style.display='none';v.style.display='';};
+  const load=(attempt)=>{
+    if(stale())return;
+    clearTimeout(_tri.pvWatch);
+    // cache-bust on retries so the browser opens a FRESH connection instead of reusing a wedged one
+    v.src=attempt>0 ? url+(url.includes('?')?'&':'?')+'r='+attempt : url;
+    v.load();
+    v.play().catch(()=>{});
+    // if it never even starts (stuck at readyState 0), treat as a stall → retry, then fall back
+    _tri.pvWatch=setTimeout(()=>{
+      if(stale())return;
+      if(v.readyState===0){ if(attempt<MAX_RETRY) load(attempt+1); else showFb(); }
+    }, attempt===0?12000:8000);
+  };
+  v.onerror=()=>{
+    if(stale())return;
+    const code=v.error?v.error.code:0;   // 1=ABORTED 2=NETWORK 3=DECODE 4=SRC_NOT_SUPPORTED
+    if(code===1)return;                  // we aborted it (navigation/close) — ignore
+    // a real decode failure on a browser that can't do H.264 → fallback now, retrying won't help
+    if(code===4 && !canH264){ showFb(); return; }
+    // everything else (network stall, transient decode on a truncated range) → retry, then fall back
+    const next=(_tri.pvErr=(_tri.pvErr||0)+1);
+    if(next<=MAX_RETRY) setTimeout(()=>load(next),250); else showFb();
+  };
+  v.onloadeddata=hideFb;            // got a frame → definitely playable
+  v.oncanplay=hideFb;               // enough buffered to start
+  _tri.pvErr=0;
+  clearTimeout(_tri.pvWatch);
+  if(!canH264){ v.src=url; showFb(); }   // this browser can't decode H.264 at all → fallback now
+  else { load(0); }
+  document.getElementById('pvName').textContent=it.rel;
+  const d=it.dick||{};
+  document.getElementById('pvInfo').textContent=it.tagged?(d.present?`dick ${Math.round((d.score||0)*100)}%`:'no dick'):'not checked';
+}
+function pvOpenPlayer(){
+  const it=_tri.items[_tri.pv];if(!it)return;
+  fetch('/api/triage/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel:it.rel})})
+    .then(r=>r.json()).then(j=>{if(typeof toast==='function')toast(j.ok?('▶ Opening in '+(j.player&&j.player!=='default'?j.player:'your player')+'…'):('⚠ '+(j.error||'open failed')));}).catch(()=>{});
+}
+function pvRetry(){ if(_tri.pv>=0)triPreview(_tri.pv); }   // re-request the stream from scratch
+function pvLabel(label){
+  const it=_tri.items[_tri.pv];if(!it)return;
+  const rel=it.rel, idx=_tri.pv;
+  // Record the label (OPTIMISTIC: fire-and-forget so the tap never waits on the server)…
+  fetch('/api/triage/label',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel,label})})
+    .then(r=>r.json()).then(j=>{
+      if(!j.ok&&typeof toast==='function')toast('⚠ '+(j.error||'label not saved'));
+      else triStatus();   // refresh the "N taught" counter once it's actually recorded
+    }).catch(()=>{if(typeof toast==='function')toast('⚠ label not saved (server busy?)');});
+  if(typeof toast==='function')toast('🧠 Taught: '+label+' — hidden, next up');
+  // …then HIDE this clip from the feed and advance to the next, so the review feed is always
+  // fresh un-reviewed clips (no scrolling back). The file is kept — only removed from this view.
+  _tri.items.splice(idx,1);
+  _tri.sel.delete(rel);
+  const card=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(rel)}"]`);
+  if(card)card.remove();
+  _triSelUI();
+  if(_tri.pv>=_tri.items.length)_tri.pv=_tri.items.length-1;
+  if(_tri.pv>=0&&_tri.items[_tri.pv])triPreview(_tri.pv);else triClose();
+  if(_tri.pv>=_tri.items.length-2&&!_tri.done&&!_tri.busy)triLoad(false);  // keep the feed topped up
+}
+async function triLearnNow(){
+  try{const r=await fetch('/api/triage/learn',{method:'POST'});const j=await r.json();
+    if(typeof toast==='function')toast(j.ok?'🧠 Learning from your picks + retraining…':('⚠ '+(j.error||'failed')));
+  }catch(e){}
+  setTimeout(triStatus,1800);
+}
+function triClose(){document.body.classList.remove('pv-open');const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();_tri.pv=-1;_resumeThumbs();}
+async function pvNav(dir){
+  let n=_tri.pv+dir;
+  if(n>=_tri.items.length-2&&!_tri.done&&!_tri.busy){await triLoad(false);}
+  n=Math.max(0,Math.min(_tri.items.length-1,n));
+  if(n!==_tri.pv)triPreview(n);
+}
+function pvDelete(){
+  const it=_tri.items[_tri.pv];if(!it)return;
+  const rel=it.rel, idx=_tri.pv;
+  // OPTIMISTIC: drop it from the list + grid and advance to the next clip NOW; recycle in the
+  // background so the triage loop never stalls on the server. (Recycle Bin = reversible if it fails.)
+  _tri.items.splice(idx,1);
+  _tri.sel.delete(rel);
+  const card=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(rel)}"]`);
+  if(card)card.remove();
+  _triSelUI();
+  fetch('/api/triage/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel})})
+    .then(r=>r.json()).then(j=>{
+      if(j.deleted&&j.deleted.includes(rel)){if(typeof toast==='function')toast('🗑 Sent to Recycle Bin');}
+      else if(typeof toast==='function')toast('⚠ delete failed — file is still on disk');
+    }).catch(()=>{if(typeof toast==='function')toast('⚠ delete failed (server busy?)');});
+  // show whatever now occupies this index; top the list up if we ran low
+  if(_tri.pv>=_tri.items.length)_tri.pv=_tri.items.length-1;
+  if(_tri.pv>=0&&_tri.items[_tri.pv])triPreview(_tri.pv);else triClose();
+  if(_tri.pv>=_tri.items.length-2&&!_tri.done&&!_tri.busy)triLoad(false);
+}
+document.addEventListener('keydown',e=>{
+  if(!document.body.classList.contains('pv-open'))return;
+  if(e.key==='Escape')triClose();
+  else if(e.key==='ArrowRight')pvNav(1);
+  else if(e.key==='ArrowLeft')pvNav(-1);
+  else if(e.key==='d'||e.key==='D'){e.preventDefault();pvDelete();}
+  else if(e.key==='1'){e.preventDefault();pvLabel('real');}
+  else if(e.key==='2'){e.preventDefault();pvLabel('dildo');}
+  else if(e.key==='3'){e.preventDefault();pvLabel('none');}
+});
+async function triStartTag(){
+  const b=document.getElementById('triTagBtn');
+  try{const r=await fetch('/api/triage/tag',{method:'POST'});const j=await r.json();
+    if(typeof toast==='function')toast(j.ok?('⚙ '+(j.message||'tagging started')):('⚠ '+(j.error||'failed')));
+  }catch(e){}
+  triStatus();
+}
+async function triStatus(){
+  if(!document.body.classList.contains('mode-lib'))return;
+  try{
+    const r=await fetch('/api/triage/status');const j=await r.json();
+    const b=document.getElementById('triTagBtn');
+    if(j.tagging){b.textContent='⚙ Tagging…';b.disabled=false;}
+    else{b.textContent=j.model?'⚙ Tag now':'⚙ Tag now (presence only)';}
+    const le=document.getElementById('triLearn');
+    if(le){
+      let s=(j.your_labels||0)+' taught';
+      if(j.learning)s='🧠 learning…';
+      else if(j.trained&&j.trained.acc!=null)s+=' · model '+Math.round(j.trained.acc*100)+'% ('+(j.trained.n||0)+' crops)';
+      else if(j.model)s+=' · model ready';
+      else s+=' · need ~12 each of real+dildo';
+      le.textContent=s;
+    }
+  }catch(e){}
+  _tri.statusTimer=setTimeout(triStatus, 4000);
+}
+// restore last face
+(function(){let f='dl';try{f=localStorage.getItem('ud_face')||'dl';}catch(e){}if(f==='lib')setFace('lib');})();
 </script>
 </body>
 </html>

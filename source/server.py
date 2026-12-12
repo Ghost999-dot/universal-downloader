@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, List
 
 try:
-    from flask import Flask, jsonify, request, send_from_directory
+    from flask import Flask, jsonify, request, send_from_directory, send_file, Response
 except ImportError as e:
     sys.exit(f"\nMissing dependency: {e}\nFix: pip install flask yt-dlp\n")
 
@@ -162,9 +162,15 @@ DEBUG          = bool(_cfg["debug"])
 
 # Hide the console window when ffmpeg runs inside the windowed .exe build.
 _NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+# Run heavy background subprocesses (download workers, ffmpeg, the ML tagger) at BELOW-NORMAL CPU
+# priority so they yield instantly to the foreground UI + video streaming. They still use all the
+# SPARE CPU; they just step aside the moment the user opens a clip. (Fixes intermittent slow
+# /media loads caused by ~10 download-worker processes pegging every core at ~98%.)
+_BELOW_NORMAL = 0x00004000 if sys.platform == "win32" else 0
+_BG_FLAGS = _NO_WINDOW | _BELOW_NORMAL        # for CPU-heavy background children
 HOST, PORT     = "127.0.0.1", int(_cfg["port"])
 
-VERSION = "2026.07.18"          # shown in /api/info + the UI; bump on each rebuild
+VERSION = "2026.12.12"          # shown in /api/info + the UI; bump on each rebuild
 
 # ── Always-on log (app.log, rotates at 2 MB) — so a wedge is never a mystery again ──
 LOG_FILE = BASE / "app.log"
@@ -2114,7 +2120,7 @@ def _download_mega(job, jid):
     logf = open(log_path, "w", encoding="utf-8", errors="replace")
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=logf, stderr=logf,
-                                creationflags=_NO_WINDOW, cwd=str(target))
+                                creationflags=_BG_FLAGS, cwd=str(target))
     except Exception as exc:
         logf.close()
         with _lock:
@@ -2380,7 +2386,7 @@ def _download(jid: str):
     try:
         proc = subprocess.Popen(_worker_cmd(spec_path),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=errf, creationflags=_NO_WINDOW, cwd=str(BASE))
+                                stderr=errf, creationflags=_BG_FLAGS, cwd=str(BASE))
     except Exception as exc:
         errf.close(); _tidy()
         job.status, job.error = "error", f"couldn't start download worker: {exc}"
@@ -2980,6 +2986,654 @@ def api_shutdown():
     _cleanup_cookie_files()         # os._exit skips atexit, so clean up here
     threading.Timer(0.3, lambda: os._exit(0)).start()
     return jsonify(ok=True)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  FACE 2 — Library / Triage  (browse downloads, see the "actual dick" check,
+#  preview instantly, delete to Recycle Bin). Tagging itself runs in the separate
+#  ml/ venv so the exe stays slim; this layer only reads its JSON + serves media.
+# ══════════════════════════════════════════════════════════════════════════════
+ML_DIR_APP   = BASE / "ml"
+ML_PY        = ML_DIR_APP / ".venv" / "Scripts" / "python.exe"
+TAGS_INDEX_F = ML_DIR_APP / "tags_index.json"
+MODEL_F      = ML_DIR_APP / "model" / "dick_vs_dildo.joblib"
+THUMB_DIR    = ML_DIR_APP / "thumbs"
+VIDEOS_ROOT  = DL_ROOT / "videos"
+_LIB_VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts", ".flv"}
+
+_lib        = {"items": [], "ts": 0.0, "building": False, "ready": False}
+_lib_lock   = threading.Lock()
+_thumb_prio    = []                 # rels the user is looking at RIGHT NOW (warm these first)
+_thumb_inflight = set()             # thumbs being generated (route + warmer dedupe)
+_thumb_lock    = threading.Lock()
+_thumb_warm    = {"started": False, "done": 0}
+_media_active  = [0.0]              # last time a clip was streamed — warmer yields to playback
+_tags_cache = {"mtime": -1.0, "items": {}}
+_tagproc    = {"proc": None}
+_learnproc  = {"proc": None}
+USER_LABELS_F = ML_DIR_APP / "user_labels.jsonl"
+METRICS_F     = ML_DIR_APP / "model" / "metrics.json"
+_LIB_TTL    = 90        # seconds before a background re-scan
+# in-app triage label -> (dick.present, dildo.present) for the instant badge
+_LABEL_BADGE = {"real": (True, False), "dildo": (False, True), "none": (False, False)}
+
+
+def _same_origin():
+    o = request.headers.get("Origin", "")
+    allowed = (f"http://{HOST}:{PORT}", f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}")
+    return (not o) or (o in allowed)
+
+
+def _safe_media(rel: str):
+    """Resolve a rel path under downloads/videos, refusing anything that escapes it."""
+    try:
+        base = VIDEOS_ROOT.resolve()
+        p = (base / rel).resolve()
+        if p == base or base in p.parents:
+            return p if p.exists() else None
+    except Exception:
+        return None
+    return None
+
+
+def _recycle(path) -> bool:
+    """Send a file to the Windows Recycle Bin (reversible). No external dependency."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _OP(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
+                        ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                        ("fFlags", ctypes.c_uint16),
+                        ("fAnyOperationsAborted", wintypes.BOOL),
+                        ("hNameMappings", wintypes.LPVOID),
+                        ("lpszProgressTitle", wintypes.LPCWSTR)]
+        FO_DELETE = 3
+        FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_NOERRORUI = 0x40, 0x10, 0x4, 0x400
+        op = _OP()
+        op.wFunc = FO_DELETE
+        op.pFrom = str(path) + "\x00\x00"
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+        return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+    except Exception:
+        return False
+
+
+def _load_tags_index() -> dict:
+    try:
+        mt = TAGS_INDEX_F.stat().st_mtime
+    except Exception:
+        return {}
+    if _tags_cache["items"] and _tags_cache["mtime"] == mt:
+        return _tags_cache["items"]
+    try:
+        data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
+        items = data.get("items", {})
+    except Exception:
+        items = {}
+    _tags_cache.update(mtime=mt, items=items)
+    return items
+
+
+def _drop_from_index(rels):
+    try:
+        data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    items = data.get("items", {})
+    for r in rels:
+        items.pop(r, None)
+    data["items"] = items
+    data["count"] = len(items)
+    try:
+        TAGS_INDEX_F.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    _tags_cache.update(mtime=-1.0, items={})
+
+
+def _apply_user_label(rel, p, label):
+    """Reflect a user's real/dildo/none judgement in the badge immediately: update the
+       sidecar AND the central index (what the UI reads). The training itself is done by
+       ml/learn.py from user_labels.jsonl."""
+    dpres, xpres = _LABEL_BADGE.get(label, (False, False))
+    dick = {"present": dpres, "score": 1.0, "source": "user"}
+    dildo = {"present": xpres, "score": 1.0 if xpres else 0.0, "source": "user"}
+    side = Path(str(p) + ".tags.json")
+    try:
+        cur = json.loads(side.read_text(encoding="utf-8")) if side.exists() else {}
+    except Exception:
+        cur = {}
+    cur.update({"rel": rel, "dick": dick, "dildo": dildo, "user_label": label,
+                "tagged_at": int(time.time())})
+    cur.setdefault("labels", {})
+    try:
+        side.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
+    except Exception:
+        data = {"items": {}}
+    items = data.setdefault("items", {})
+    ent = items.get(rel) or {}
+    ent.update({"dick": dick, "dildo": dildo, "user_label": label})
+    ent.setdefault("labels", {})
+    items[rel] = ent
+    data["items"] = items
+    data["count"] = len(items)
+    try:
+        TAGS_INDEX_F.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    _tags_cache.update(mtime=-1.0, items={})
+    # keep the in-memory library row's badge in sync for instant re-render
+    with _lib_lock:
+        for it in _lib["items"]:
+            if it["rel"] == rel:
+                it["_dick"] = dpres
+                break
+
+
+def _spawn_learner(force_train=False):
+    """Kick ml/learn.py to turn pending user labels into training crops (and retrain).
+       Single-instance: if one is already running it will drain everything itself."""
+    if not ML_PY.exists():
+        return False
+    if _learnproc["proc"] and _learnproc["proc"].poll() is None:
+        return True
+    args = [str(ML_PY), str(ML_DIR_APP / "learn.py"), "--process"]
+    if force_train:
+        args.append("--train")
+    try:
+        _learnproc["proc"] = subprocess.Popen(args, creationflags=_BG_FLAGS)
+        return True
+    except Exception:
+        return False
+
+
+def _learn_stats():
+    """(distinct videos you've labelled, trained-model summary or None)."""
+    n = 0
+    try:
+        with USER_LABELS_F.open(encoding="utf-8") as f:
+            rels = set()
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rels.add(json.loads(line)["rel"])
+                except Exception:
+                    pass
+            n = len(rels)
+    except Exception:
+        pass
+    trained = None
+    try:
+        m = json.loads(METRICS_F.read_text(encoding="utf-8"))
+        trained = {"n": m.get("n"), "acc": m.get("cv_accuracy"),
+                   "at": m.get("trained_at"), "counts": m.get("counts")}
+    except Exception:
+        pass
+    return n, trained
+
+
+def _rebuild_lib():
+    """Walk downloads/videos with os.scandir (DirEntry.stat is cached on Windows -> no
+       extra syscall per file). Runs in a background thread so the endpoint never blocks
+       on a 40k-file scan."""
+    items = []
+    base = str(VIDEOS_ROOT)
+    if VIDEOS_ROOT.exists():
+        stack = [base]
+        while stack:
+            d = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            if e.is_dir(follow_symlinks=False):
+                                stack.append(e.path); continue
+                            name = e.name
+                            dot = name.rfind(".")
+                            if dot < 0 or name[dot:].lower() not in _LIB_VIDEO_EXTS:
+                                continue
+                            st = e.stat()
+                            rel = os.path.relpath(e.path, base).replace("\\", "/")
+                            items.append({"rel": rel, "size": st.st_size,
+                                          "mtime": int(st.st_mtime),
+                                          "creator": rel.split("/")[0] if "/" in rel else ""})
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+    with _lib_lock:
+        _lib["items"] = items
+        _lib["ts"] = time.time()
+        _lib["ready"] = True
+        _lib["building"] = False
+
+
+def _ensure_lib():
+    """Return the cached list immediately; kick a background rebuild if stale."""
+    now = time.time()
+    with _lib_lock:
+        stale = (not _lib["ready"]) or (now - _lib["ts"] > _LIB_TTL)
+        if stale and not _lib["building"]:
+            _lib["building"] = True
+            threading.Thread(target=_rebuild_lib, daemon=True).start()
+        return _lib["items"]
+
+
+@app.route("/api/library2")
+def api_library2():
+    idx = _load_tags_index()
+    items = _ensure_lib()
+    with _lib_lock:
+        indexing = _lib["building"] and not _lib["ready"]
+    q = (request.args.get("q") or "").lower()
+    creator = request.args.get("creator") or ""
+    dick = request.args.get("dick") or "any"       # any|yes|no
+    tagged = request.args.get("tagged") or "any"    # any|yes|no
+    reviewed = request.args.get("reviewed") or "any"  # any|no  (no = hide clips I've taught)
+    sort = request.args.get("sort") or "new"
+    off = max(0, int(request.args.get("offset") or 0))
+    lim = min(300, max(1, int(request.args.get("limit") or 120)))
+    rows = []
+    for it in items:
+        rel = it["rel"]; tag = idx.get(rel)
+        if q and q not in rel.lower():
+            continue
+        if creator and it["creator"] != creator:
+            continue
+        istagged = tag is not None
+        has = bool(istagged and (tag.get("dick") or {}).get("present"))
+        if reviewed == "no" and istagged:
+            # hide anything I've personally taught (user label present, or a user-sourced verdict)
+            if (tag.get("labels") or {}) or ((tag.get("dick") or {}).get("source") == "user") \
+               or ((tag.get("dildo") or {}).get("source") == "user"):
+                continue
+        if tagged == "yes" and not istagged:
+            continue
+        if tagged == "no" and istagged:
+            continue
+        if dick == "yes" and not has:
+            continue
+        if dick == "no" and (not istagged or has):
+            continue
+        row = dict(it)
+        row["tagged"] = istagged
+        if tag:
+            row["dick"] = tag.get("dick", {}); row["dildo"] = tag.get("dildo", {})
+            row["duration"] = tag.get("duration", 0); row["model"] = tag.get("model")
+            row["labels"] = tag.get("labels", {})
+        rows.append(row)
+    if sort == "new":
+        rows.sort(key=lambda r: r["mtime"], reverse=True)
+    elif sort == "old":
+        rows.sort(key=lambda r: r["mtime"])
+    elif sort == "name":
+        rows.sort(key=lambda r: r["rel"].lower())
+    elif sort == "size":
+        rows.sort(key=lambda r: r["size"], reverse=True)
+    elif sort == "dick":
+        rows.sort(key=lambda r: (r.get("dick") or {}).get("score", 0), reverse=True)
+    total = len(rows)
+    page = rows[off:off + lim]
+    tagged_n = sum(1 for it in items if it["rel"] in idx)
+    dick_n = sum(1 for t in idx.values() if (t.get("dick") or {}).get("present"))
+    creators = sorted({it["creator"] for it in items if it["creator"]})
+    # warm this page's thumbnails first, in the background
+    _start_thumb_warmer()
+    try:
+        with _thumb_lock:
+            _thumb_prio[:0] = [(r["rel"], r.get("mtime", 0)) for r in page]
+            del _thumb_prio[400:]
+    except Exception:
+        pass
+    return jsonify(items=page, total=total, offset=off, limit=lim, indexing=indexing,
+                   summary={"videos": len(items), "tagged": tagged_n, "dick": dick_n},
+                   creators=creators[:800])
+
+
+@app.route("/media/<path:rel>")
+def media(rel):
+    p = _safe_media(rel)
+    if not p:
+        return ("not found", 404)
+    _media_active[0] = time.time()                  # tell the thumb-warmer to back off NOW
+    return send_file(str(p), conditional=True)     # Range support -> instant seek/preview
+
+
+def _thumb_out(rel: str, mtime) -> Path:
+    key = hashlib.md5(f"{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
+    return THUMB_DIR / (key + ".jpg")
+
+
+def _gen_thumb(p: Path, out: Path) -> bool:
+    """Generate a poster JPEG once. Deduped across the route + warmer; atomic rename so
+       two generators can never serve a half-written file."""
+    if out.exists():
+        return True
+    if not FFMPEG_EXE.exists():
+        return False
+    # Never try to poster a file that is still being written (an in-flight download) or
+    # is too small to hold a frame — ffmpeg would hang/time-out and block a worker.
+    try:
+        st = p.stat()
+        if st.st_size < 80_000 or (time.time() - st.st_mtime) < 60:
+            return False
+    except Exception:
+        return False
+    k = out.name
+    with _thumb_lock:
+        if k in _thumb_inflight:
+            busy = True
+        else:
+            _thumb_inflight.add(k); busy = False
+    if busy:
+        # someone else is making it — wait briefly for it to appear
+        for _ in range(40):
+            if out.exists():
+                return True
+            time.sleep(0.15)
+        return out.exists()
+    try:
+        THUMB_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp.jpg")
+        subprocess.run([str(FFMPEG_EXE), "-y", "-ss", "3", "-i", str(p),
+                        "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6",
+                        "-an", "-sn", str(tmp)],
+                       capture_output=True, timeout=12, creationflags=_BG_FLAGS)
+        if tmp.exists() and tmp.stat().st_size > 0:
+            try:
+                os.replace(tmp, out)
+            except Exception:
+                pass
+        return out.exists()
+    except Exception:
+        return False
+    finally:
+        with _thumb_lock:
+            _thumb_inflight.discard(k)
+
+
+def _downloads_active() -> bool:
+    """True if any job is currently downloading — the warmer backs off so it never
+       starves active downloads (or the /media stream they compete with for disk)."""
+    try:
+        return any(getattr(j, "status", None) == "downloading" for j in list(_jobs.values()))
+    except Exception:
+        return False
+
+
+def _thumb_warmer():
+    """Pre-generate posters in the background so browsing hits cached thumbs (instant).
+       Warms what the user is viewing first (_thumb_prio), then newest-first globally.
+       Low concurrency so it never starves downloads/tagging."""
+    import concurrent.futures as cf
+    while True:
+        try:
+            # BACKPRESSURE — the "video loads slowly" fix. While a clip is actively
+            # streaming, go completely silent so /media gets all of the disk + CPU.
+            # (Steady playback keeps re-stamping _media_active via its range requests.)
+            if time.time() - _media_active[0] < 8:
+                time.sleep(1.0); continue
+            # /thumb is now non-blocking, so uncached posters come ONLY from here — fill fast.
+            # Downloads are network-bound and the disk is near-idle, so a couple of ffmpeg
+            # workers don't hurt them; just ease off slightly while downloads run.
+            dl = _downloads_active()
+            workers = 2 if dl else 3
+            # 1) priority: whatever the user just loaded / just requested a thumb for
+            batch = []
+            with _thumb_lock:
+                while _thumb_prio and len(batch) < 60:
+                    batch.append(_thumb_prio.pop(0))
+            # 2) else newest-first across the whole library
+            if not batch:
+                items = _ensure_lib()
+                for it in sorted(items, key=lambda x: x.get("mtime", 0), reverse=True):
+                    out = _thumb_out(it["rel"], it.get("mtime", 0))
+                    if not out.exists():
+                        batch.append((it["rel"], it.get("mtime", 0)))
+                    if len(batch) >= 400:
+                        break
+            if not batch:
+                time.sleep(20); continue
+            def _one(item):
+                rel, mt = item
+                if time.time() - _media_active[0] < 8:   # a clip started mid-batch → bail out
+                    return
+                out = _thumb_out(rel, mt)
+                if out.exists():
+                    return
+                p = VIDEOS_ROOT / rel
+                if p.exists():
+                    _gen_thumb(p, out)
+                    _thumb_warm["done"] += 1
+            with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+                list(ex.map(_one, batch))
+            time.sleep(0.5)
+        except Exception:
+            time.sleep(10)
+
+
+def _start_thumb_warmer():
+    with _thumb_lock:
+        if _thumb_warm["started"]:
+            return
+        _thumb_warm["started"] = True
+    threading.Thread(target=_thumb_warmer, daemon=True, name="thumb-warmer").start()
+
+
+@app.route("/thumb/<path:rel>")
+def thumb(rel):
+    # NON-BLOCKING: only serve an already-cached poster. If it isn't cached, DON'T run ffmpeg
+    # here — that would hold a werkzeug thread AND one of the browser's ~6 connection slots for
+    # up to 12s, starving /media (the "video won't load / can't decode" bug). Instead, bump this
+    # rel to the front of the warmer queue and return a fast 404; the card shows its placeholder
+    # and the frontend re-requests shortly, by which time the warmer has made it.
+    p = _safe_media(rel)
+    if not p:
+        return ("not found", 404)
+    try:
+        out = _thumb_out(rel, p.stat().st_mtime)
+        if out.exists():
+            resp = send_file(str(out), mimetype="image/jpeg")
+            resp.headers["Cache-Control"] = "public, max-age=86400"
+            return resp
+        # not cached yet → queue it for the background warmer, return immediately
+        try:
+            _start_thumb_warmer()
+            with _thumb_lock:
+                item = (rel, p.stat().st_mtime)
+                if item not in _thumb_prio:
+                    _thumb_prio.insert(0, item)
+                    del _thumb_prio[400:]
+        except Exception:
+            pass
+    except Exception:
+        pass
+    resp = ("not ready", 404)
+    return resp
+
+
+@app.route("/api/triage/status")
+def api_triage_status():
+    idx = _load_tags_index()
+    running = bool(_tagproc["proc"] and _tagproc["proc"].poll() is None)
+    learning = bool(_learnproc["proc"] and _learnproc["proc"].poll() is None)
+    your_labels, trained = _learn_stats()
+    return jsonify(ml_ready=ML_PY.exists(), model=MODEL_F.exists(), tagging=running,
+                   learning=learning, your_labels=your_labels, trained=trained,
+                   tagged=len(idx),
+                   dick=sum(1 for t in idx.values() if (t.get("dick") or {}).get("present")))
+
+
+@app.route("/api/triage/label", methods=["POST"])
+def api_triage_label():
+    """Record the user's real/dildo/none call on a clip: update the badge now and queue
+       it as a training example so the checker grows from normal triage."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    rel = data.get("rel") or ""
+    label = (data.get("label") or "").strip().lower()
+    if label not in _LABEL_BADGE:
+        return jsonify(ok=False, error="bad label"), 200
+    p = _safe_media(rel)
+    if not p:
+        return jsonify(ok=False, error="file not found"), 200
+    try:
+        with USER_LABELS_F.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"rel": rel, "label": label, "ts": int(time.time())}) + "\n")
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)[:200]), 200
+    _apply_user_label(rel, p, label)
+    _spawn_learner()
+    your_labels, _ = _learn_stats()
+    return jsonify(ok=True, label=label, your_labels=your_labels)
+
+
+@app.route("/api/triage/learn", methods=["POST"])
+def api_triage_learn():
+    """Force the learner to process pending labels and retrain the head now."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    if not ML_PY.exists():
+        return jsonify(ok=False, error="ML tools not installed (ml/.venv missing)."), 200
+    ok = _spawn_learner(force_train=True)
+    return jsonify(ok=ok, message="learning + retraining…" if ok else "couldn't start learner")
+
+
+@app.route("/api/triage/tag", methods=["POST"])
+def api_triage_tag():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    if not ML_PY.exists():
+        return jsonify(ok=False, error="ML tools not installed (ml/.venv missing)."), 200
+    if _tagproc["proc"] and _tagproc["proc"].poll() is None:
+        return jsonify(ok=True, message="tagging already running")
+    try:
+        _tagproc["proc"] = subprocess.Popen(
+            [str(ML_PY), str(ML_DIR_APP / "tag_folder.py"), "--workers", "4", "--frames", "5"],
+            creationflags=_BG_FLAGS)
+        return jsonify(ok=True, message="tagging started")
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)), 200
+
+
+@app.route("/api/triage/delete", methods=["POST"])
+def api_triage_delete():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    rels = data.get("rels") or ([data["rel"]] if data.get("rel") else [])
+    done, fail = [], []
+    for rel in rels:
+        p = _safe_media(rel)
+        if not p:
+            fail.append(rel); continue
+        if _recycle(p):
+            side = Path(str(p) + ".tags.json")
+            if side.exists():
+                _recycle(side)
+            done.append(rel)
+        else:
+            fail.append(rel)
+    if done:
+        _drop_from_index(done)
+        gone = set(done)
+        with _lib_lock:
+            _lib["items"] = [it for it in _lib["items"] if it["rel"] not in gone]
+    return jsonify(ok=True, deleted=done, failed=fail)
+
+
+@app.route("/api/triage/delete_creator", methods=["POST"])
+def api_triage_delete_creator():
+    """Send an entire creator folder (downloads/videos/<creator>) to the Recycle Bin in
+       one shell operation. Reversible. Files locked by an in-flight download are left
+       behind and reported."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    creator = (data.get("creator") or "").strip().strip("/\\")
+    if not creator or "/" in creator or "\\" in creator or creator in (".", ".."):
+        return jsonify(ok=False, error="bad creator name"), 200
+    folder = VIDEOS_ROOT / creator
+    try:
+        if folder.resolve().parent != VIDEOS_ROOT.resolve() or not folder.is_dir():
+            return jsonify(ok=False, error="folder not found"), 200
+    except Exception:
+        return jsonify(ok=False, error="folder not found"), 200
+    # count before (best-effort)
+    with _lib_lock:
+        had = sum(1 for it in _lib["items"] if it["creator"] == creator)
+    if not _recycle(folder):
+        return jsonify(ok=False, error="couldn't delete — files may be in use by an active "
+                       "download. Block the poster or pause downloads, then retry."), 200
+    # purge caches
+    with _lib_lock:
+        before = len(_lib["items"])
+        _lib["items"] = [it for it in _lib["items"] if it["creator"] != creator]
+        removed = before - len(_lib["items"])
+    pre = creator + "/"
+    try:
+        d2 = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
+        items = d2.get("items", {})
+        for k in [k for k in items if k.startswith(pre)]:
+            items.pop(k, None)
+        d2["items"] = items; d2["count"] = len(items)
+        TAGS_INDEX_F.write_text(json.dumps(d2, ensure_ascii=False), encoding="utf-8")
+        _tags_cache.update(mtime=-1.0, items={})
+    except Exception:
+        pass
+    _log(f"triage: deleted creator folder '{creator}' ({removed or had} files) -> Recycle Bin")
+    return jsonify(ok=True, creator=creator, removed=(removed or had))
+
+
+_FAST_PLAYERS = [
+    r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+    r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+    os.path.expandvars(r"%ProgramFiles%\mpv\mpv.exe"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Programs\mpv\mpv.exe"),
+    r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+    r"C:\Program Files\MPC-HC\mpc-hc64.exe",
+    os.path.expandvars(r"%ProgramFiles%\K-Lite Codec Pack\MPC-HC64\mpc-hc64.exe"),
+]
+def _fast_player():
+    for exe in _FAST_PLAYERS:
+        try:
+            if exe and os.path.isfile(exe):
+                return exe
+        except Exception:
+            pass
+    return None
+
+@app.route("/api/triage/open", methods=["POST"])
+def api_triage_open():
+    """Open a clip in a real video player (instant native playback — sidesteps any in-browser
+       codec limits). Prefers a fast standalone player (VLC/mpv/MPC) over the OS default, because
+       the default on this box is Windows Media Player 11, which cold-starts slowly and scans the
+       huge videos folder → minutes to open. Local, single-user app only."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    p = _safe_media(data.get("rel") or "")
+    if not p:
+        return jsonify(ok=False, error="file not found"), 200
+    try:
+        exe = _fast_player()
+        if exe:
+            # launch the player directly on just this one file (no folder scan)
+            subprocess.Popen([exe, str(p)], creationflags=_NO_WINDOW)
+            return jsonify(ok=True, player=os.path.basename(exe))
+        os.startfile(str(p))   # fallback: Windows default association
+        return jsonify(ok=True, player="default")
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)[:200]), 200
 
 
 # ── Entry ─────────────────────────────────────────────────────────────────────
