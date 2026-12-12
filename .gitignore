@@ -40,3 +40,13 @@ source/make_icon.py
 # ─── Local convenience files not meant for the repo ─────────────────
 README.txt
 Start Universal Downloader.bat
+
+# ─── ML private/derived data — NEVER commit (derived from private media) ─
+ml/dataset/
+ml/model/
+ml/thumbs/
+ml/user_labels.jsonl
+ml/*.jsonl
+ml/tags_index.json
+ml/.venv/
+ml/ffmpeg.exe
