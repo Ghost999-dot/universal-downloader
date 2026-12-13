@@ -4013,16 +4013,26 @@ if __name__ == "__main__":
     print(f"  ffmpeg : {'bundled OK' if FFMPEG_EXE.exists() else 'NOT FOUND (PATH only)'}")
     print(f"  cookies: {'loaded' if COOKIES_FILE.exists() else 'none (anonymous)'}\n")
     threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    # Harden the dev server against page-load bursts: a single page fires many
-    # parallel requests (index + /api/* + a wall of /thumb + /media range reads).
-    # Werkzeug's default socket accept-backlog is 5, so extra connections beyond
-    # that get dropped/reset -> "server was busy" / UI fails to load. Raise the
-    # backlog and run threads as daemons so shutdown stays instant. Set the class
-    # attrs BEFORE app.run (listen() is called at server construction time).
+    # Serve with waitress, a production WSGI server (Pylons). The werkzeug dev
+    # server is single-threaded-ish with a tiny socket accept-backlog (5), so a
+    # page that fires many parallel requests (index + /api/* + a wall of /thumb +
+    # /media range reads) starves the browser's ~6 connections -> "server was
+    # busy" / UI won't load, and inline <video> streaming stalls mid-load.
+    # waitress has an async socket main thread + a real worker pool, which cures
+    # the starvation for the UI, thumbs, sheets AND real <video> playback.
+    # Flask's send_file(conditional=True) already emits 206/Range, so nothing
+    # else changes. Fall back to the dev server if waitress isn't importable.
     try:
-        from werkzeug.serving import ThreadedWSGIServer
-        ThreadedWSGIServer.request_queue_size = 256
-        ThreadedWSGIServer.daemon_threads = True
-    except Exception:
-        pass
-    app.run(host=HOST, port=PORT, debug=False, threaded=True)
+        from waitress import serve
+        print("  server : waitress (threads=24)\n")
+        serve(app, host=HOST, port=PORT, threads=24,
+              connection_limit=200, channel_timeout=120, ident="UniversalDownloader")
+    except ImportError:
+        print("  server : werkzeug dev (waitress not found)\n")
+        try:
+            from werkzeug.serving import ThreadedWSGIServer
+            ThreadedWSGIServer.request_queue_size = 256
+            ThreadedWSGIServer.daemon_threads = True
+        except Exception:
+            pass
+        app.run(host=HOST, port=PORT, debug=False, threaded=True)

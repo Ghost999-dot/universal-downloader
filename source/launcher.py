@@ -33,12 +33,29 @@ URL = f"http://{server.HOST}:{server.PORT}"
 
 
 class ServerThread(threading.Thread):
-    """Runs the Flask app and can be shut down cleanly."""
+    """Runs the Flask app and can be shut down cleanly.
+
+    Prefers waitress (a production WSGI server with a real worker pool + async
+    socket handling) over werkzeug's dev server: the dev server starves the
+    browser's ~6 connections under a page's request burst + held /media streams,
+    which showed up as the UI/preview intermittently not loading. waitress
+    create_server() binds the port now (so a busy port still raises OSError, which
+    _start() handles) and .close() stops it cleanly — verified start/stop/restart.
+    Falls back to werkzeug if waitress isn't importable, so startup never fails."""
     def __init__(self):
         super().__init__(daemon=True)
-        self._srv = make_server(server.HOST, server.PORT, server.app, threaded=True)
-    def run(self):     self._srv.serve_forever()
-    def shutdown(self): self._srv.shutdown()
+        try:
+            from waitress.server import create_server
+            self._srv = create_server(
+                server.app, host=server.HOST, port=server.PORT,
+                threads=24, connection_limit=200, channel_timeout=120,
+                ident="UniversalDownloader")
+            self._waitress = True
+        except ImportError:
+            self._srv = make_server(server.HOST, server.PORT, server.app, threaded=True)
+            self._waitress = False
+    def run(self):     self._srv.run() if self._waitress else self._srv.serve_forever()
+    def shutdown(self): self._srv.close() if self._waitress else self._srv.shutdown()
 
 
 class App(tk.Tk):

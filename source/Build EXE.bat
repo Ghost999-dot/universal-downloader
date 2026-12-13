@@ -31,6 +31,7 @@ python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Universal
     --collect-all yt_dlp ^
     --collect-all curl_cffi ^
     --collect-all telethon ^
+    --collect-all waitress ^
     "launcher.py"
 
 echo.
