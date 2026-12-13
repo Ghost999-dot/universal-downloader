@@ -146,8 +146,12 @@ class App(tk.Tk):
             if info.get("app") != "universal_downloader":
                 webbrowser.open(URL); return     # someone else owns the port -> leave it alone
             try:
+                # The CSRF guard now fails closed (rejects any request with no/mismatched
+                # Origin header, including ones that previously just omitted it) — send our
+                # own Origin explicitly so taking over a stale instance keeps working.
                 urllib.request.urlopen(
-                    urllib.request.Request(URL + "/api/shutdown", method="POST"), timeout=3)
+                    urllib.request.Request(URL + "/api/shutdown", method="POST",
+                                           headers={"Origin": URL}), timeout=3)
             except Exception:
                 pass
             time.sleep(1.5)

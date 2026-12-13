@@ -238,8 +238,15 @@ def _csrf_guard():
     protected = _is_csrf_protected(request.path, request.method)
     if not protected:
         return None
+    # Fail CLOSED: a request with no Origin header at all used to fall through as if it were
+    # same-origin, which defeats the whole guard for any client that doesn't set one (a
+    # script, a non-fetch request type, curl) — exactly the clients this check exists to stop
+    # from driving shutdown/cancel-all/folder-open etc. Browsers always attach Origin on a
+    # cross-origin fetch and never let page JS override it, so requiring an exact match is safe
+    # for the real (browser) threat model; our own launcher now sends it explicitly (see
+    # launcher.py's /api/shutdown call) rather than relying on the old no-header pass-through.
     origin = request.headers.get("Origin", "")
-    if origin and origin not in _ALLOWED_ORIGINS:    # cross-origin page -> reject
+    if origin not in _ALLOWED_ORIGINS:
         return jsonify(error="forbidden (cross-origin)"), 403
     return None
 
@@ -285,7 +292,7 @@ class Job:
         return dict(id=self.id, url=self.url, status=self.status, type=self.type,
                     thumb=self.thumb, title=self.title, uploader=self.uploader,
                     progress=f"{self.progress:.1f}", filename=self.filename,
-                    error=self.error, tier=self.tier)
+                    error=self.error, tier=self.tier, tries=self.tries)
 
 
 _jobs: "OrderedDict[str, Job]" = OrderedDict()
@@ -586,6 +593,11 @@ def _load_state():
         j.thumb    = it.get("thumb", "")
         j.filename = it.get("filename", "")
         j.tier     = int(it.get("tier", 1))     # keep standalone-post priority across restarts
+        # Restore the retry counter too — it used to always come back as 0 (the Job
+        # constructor's default), so a job that had already exhausted RESOLVER_MAX_TRIES /
+        # MEGA_MAX_ATTEMPTS and was parked as permanently given up would silently restart
+        # its whole retry/quota-wait budget from attempt 1 on every app restart.
+        j.tries    = int(it.get("tries", 0))
         if st == "finished":
             j.status = "finished"; j.progress = 100.0
         elif st == "error":
@@ -761,6 +773,16 @@ def _is_eb_list(url: str) -> bool:  return bool(_EB_LIST_RE.match(url or ""))
 # ── Mega + Dropbox ────────────────────────────────────────────────────────────
 _MEGA_RE = re.compile(r"https?://(?:www\.)?mega(?:\.co)?\.nz/", re.I)
 def _is_mega(url: str) -> bool: return bool(_MEGA_RE.match(url or ""))
+# A real Mega share link only ever contains these characters (scheme, host, base64url path/
+# fragment ids, and the legacy "#!id!key" separator). _download_mega() passes job.url — which
+# comes straight from the unauthenticated, no-CSRF /api/download body — into a `cmd /c
+# mega-get.bat ... <url> ...` command line (and MEGAcmd's own mega-get for the non-.bat case).
+# cmd.exe parses its /c argument itself and does NOT honor the C-runtime quoting that Python's
+# subprocess list form assumes, so a URL containing '&', '|', '"', '^', '%%' etc. can break out
+# and run arbitrary commands. Reject anything containing a character a legitimate Mega URL
+# would never need, regardless of how it's eventually invoked.
+_MEGA_SAFE_RE = re.compile(r"^https?://(?:www\.)?mega(?:\.co)?\.nz/[A-Za-z0-9/_.=!#+-]+$", re.I)
+def _mega_url_is_safe(url: str) -> bool: return bool(_MEGA_SAFE_RE.match(url or ""))
 
 def _mega_tool():
     """Locate an external Mega downloader. Prefer MEGAcmd's mega-get (official), then
@@ -2242,6 +2264,13 @@ def _download_mega(job, jid):
        killable child. On the free-tier bandwidth quota it does NOT block the worker: it stamps
        job.resume_at with Mega's stated reset time and returns — the resolver re-dispatches the
        job when that time passes (which resumes via `-m`, skipping files already downloaded)."""
+    if not _mega_url_is_safe(job.url):
+        with _lock:
+            if jid in _jobs:
+                job.status = "error"
+                job.error  = "Mega: URL contains characters a real Mega link never has — refusing it."
+        _save_state(); _log(f"mega: rejected unsafe URL for {jid}"); return
+
     kind, tool = _mega_tool()
     if not tool:
         with _lock:
@@ -2748,6 +2777,14 @@ def api_download():
     _save_state()
     if existing:
         return jsonify(bumped=True, id=existing)
+    # _queue_job can return None because the content was already confirmed dead/404'd
+    # (_dead_albums), not just because it's already pending — that used to get the exact
+    # same {"duplicate": true} response as a genuine in-flight duplicate, silently telling
+    # the caller "it's already downloading" about a URL that was actually refused outright
+    # and has no job at all. (api_download never passes an uploader for this standalone-post
+    # path, so _queue_job's blocked-poster check never applies here — only dead-album does.)
+    if _album_id_from_url(url) in _dead_albums:
+        return jsonify(duplicate=False, refused=True, error="content confirmed gone — not re-queued"), 200
     return jsonify(duplicate=True)
 
 def _disk_report(need):
@@ -2879,6 +2916,15 @@ def api_retry_one(jid):
         j = _jobs.get(jid)
         if not j:
             return jsonify(error="not found"), 404
+        # Only re-stage a job that's actually done trying — unlike api_retry_failed (which
+        # already checks this), this used to force ANY job back to 'queued' unconditionally,
+        # so re-clicking Retry (or a stale/replayed request) while the job was still
+        # 'downloading' — including one the resolver had just auto-retried itself — could get
+        # it claimed by a SECOND worker thread (the claim gate in _download only checks
+        # status=='queued', not ownership), running two concurrent yt-dlp processes against
+        # the same target file.
+        if j.status != "error":
+            return jsonify(ok=False, error=f"job is '{j.status}', not retryable right now"), 409
         j.status, j.error, j.tries = "queued", "", 0
         j.progress, j.started = 0.0, 0.0
     _stage_put(jid); _note_staged()
@@ -3285,7 +3331,20 @@ _sheet_inflight = set()             # storyboard sheets being generated (dedupe 
 _thumb_lock    = threading.Lock()
 _thumb_warm    = {"started": False, "done": 0}
 _media_active  = [0.0]              # last time a clip was streamed — warmer yields to playback
+_dur_cache     = {}                  # (rel, mtime) -> seconds; avoids re-running ffmpeg -i just
+                                      # to probe duration on every repeat /sheet request
+_dur_cache_lock = threading.Lock()
 _tags_cache = {"mtime": -1.0, "items": {}}
+# Guards the tags_index.json read-modify-write in _apply_user_label/_drop_from_index/
+# delete_creator: without it, two of those calls landing close together (e.g. rapid-tagging
+# via the 1/2/3 keys, which fire-and-forget without awaiting each other) can race — each reads
+# the same pre-update dict, mutates its own entry, and whichever write lands last silently
+# discards the other's change. This only protects the three writers IN THIS PROCESS; the
+# separate ml/build_index.py rebuild (spawned by "Tag all") is a different process and can
+# still race with them — lower risk since it re-derives the whole index from the per-file
+# .tags.json sidecars (the real source of truth), so a lost update there self-heals on the
+# next full rebuild, unlike a crash mid-write (fixed below by writing atomically).
+_tags_index_lock = threading.Lock()
 _tagproc    = {"proc": None}
 _learnproc  = {"proc": None}
 USER_LABELS_F = ML_DIR_APP / "user_labels.jsonl"
@@ -3296,9 +3355,14 @@ _LABEL_BADGE = {"real": (True, False), "dildo": (False, True), "none": (False, F
 
 
 def _same_origin():
+    # Fail CLOSED, same as _csrf_guard: a request with no Origin header used to pass as if
+    # it were same-origin, defeating this check for the exact clients it exists to stop. This
+    # guards api_triage_label/learn/tag/delete/delete_creator/open — the last of which launches
+    # an external video player on an arbitrary local path, so letting a stray/no-Origin request
+    # through here is not just a triage-data risk.
     o = request.headers.get("Origin", "")
     allowed = (f"http://{HOST}:{PORT}", f"http://localhost:{PORT}", f"http://127.0.0.1:{PORT}")
-    return (not o) or (o in allowed)
+    return o in allowed
 
 
 def _safe_media(rel: str):
@@ -3354,19 +3418,20 @@ def _load_tags_index() -> dict:
 
 
 def _drop_from_index(rels):
-    try:
-        data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
-    except Exception:
-        return
-    items = data.get("items", {})
-    for r in rels:
-        items.pop(r, None)
-    data["items"] = items
-    data["count"] = len(items)
-    try:
-        TAGS_INDEX_F.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    with _tags_index_lock:
+        try:
+            data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        items = data.get("items", {})
+        for r in rels:
+            items.pop(r, None)
+        data["items"] = items
+        data["count"] = len(items)
+        try:
+            _atomic_json(TAGS_INDEX_F, data)
+        except Exception:
+            pass
     _tags_cache.update(mtime=-1.0, items={})
 
 
@@ -3389,21 +3454,28 @@ def _apply_user_label(rel, p, label):
         side.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
-    try:
-        data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
-    except Exception:
-        data = {"items": {}}
-    items = data.setdefault("items", {})
-    ent = items.get(rel) or {}
-    ent.update({"dick": dick, "dildo": dildo, "user_label": label})
-    ent.setdefault("labels", {})
-    items[rel] = ent
-    data["items"] = items
-    data["count"] = len(items)
-    try:
-        TAGS_INDEX_F.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    except Exception:
-        pass
+    with _tags_index_lock:
+        try:
+            data = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8")) if TAGS_INDEX_F.exists() else {"items": {}}
+        except Exception:
+            # Don't fall back to an empty index and write THAT out — that's how a single bad
+            # read (a real parse error, not just "file doesn't exist yet") used to permanently
+            # wipe every previously recorded tag from the index on the very next label/delete
+            # call. The sidecar .tags.json above already recorded this label; skip the index
+            # update rather than risk clobbering everyone else's.
+            _tags_cache.update(mtime=-1.0, items={})
+            return
+        items = data.setdefault("items", {})
+        ent = items.get(rel) or {}
+        ent.update({"dick": dick, "dildo": dildo, "user_label": label})
+        ent.setdefault("labels", {})
+        items[rel] = ent
+        data["items"] = items
+        data["count"] = len(items)
+        try:
+            _atomic_json(TAGS_INDEX_F, data)
+        except Exception:
+            pass
     _tags_cache.update(mtime=-1.0, items={})
     # keep the in-memory library row's badge in sync for instant re-render
     with _lib_lock:
@@ -3528,8 +3600,12 @@ def api_library2():
         istagged = tag is not None
         has = bool(istagged and (tag.get("dick") or {}).get("present"))
         if reviewed == "no" and istagged:
-            # hide anything I've personally taught (user label present, or a user-sourced verdict)
-            if (tag.get("labels") or {}) or ((tag.get("dick") or {}).get("source") == "user") \
+            # hide anything I've personally taught — "labels" is NOT a user-review signal (it's
+            # the raw per-class NudeNet presence dict populated on essentially every clip during
+            # fully automatic tagging, whether or not a human ever looked at it); checking it
+            # here hid almost every auto-tagged clip from the "not taught by me" queue, defeating
+            # its purpose. The source=="user" checks below are the real signal.
+            if ((tag.get("dick") or {}).get("source") == "user") \
                or ((tag.get("dildo") or {}).get("source") == "user"):
                 continue
         if tagged == "yes" and not istagged:
@@ -3560,7 +3636,11 @@ def api_library2():
     total = len(rows)
     page = rows[off:off + lim]
     tagged_n = sum(1 for it in items if it["rel"] in idx)
-    dick_n = sum(1 for t in idx.values() if (t.get("dick") or {}).get("present"))
+    # Scope dick_n to files that still exist on disk too — otherwise a video deleted outside
+    # the app (its tags_index.json entry never gets pruned, since _drop_from_index only runs
+    # from the app's own delete path) keeps being counted forever, so dick_n can exceed
+    # tagged_n and the summary line becomes internally inconsistent.
+    dick_n = sum(1 for it in items if (idx.get(it["rel"], {}).get("dick") or {}).get("present"))
     creators = sorted({it["creator"] for it in items if it["creator"]})
     # warm this page's thumbnails first, in the background
     _start_thumb_warmer()
@@ -3765,18 +3845,38 @@ def _gen_thumb(p: Path, out: Path) -> bool:
             _thumb_inflight.discard(k)
 
 
-def _video_duration(p: Path) -> float:
-    """Clip length in seconds, parsed from ffmpeg's banner (no ffprobe dependency)."""
+def _video_duration(p: Path, rel: str = "", mtime=None) -> float:
+    """Clip length in seconds, parsed from ffmpeg's banner (no ffprobe dependency).
+       Cached by (rel, mtime) and gated by _gen_semaphore: this used to run an UNCAPPED
+       ffmpeg subprocess on every single /sheet request — even a cache HIT for an already-
+       generated sheet — which could exhaust the waitress thread pool exactly like the bug
+       _gen_semaphore was added to fix for the sheet/HLS generation itself. Caching also means
+       a file we've already probed never spawns a second ffmpeg process for this at all."""
+    key = (rel, int(mtime)) if rel and mtime else None
+    if key:
+        with _dur_cache_lock:
+            cached = _dur_cache.get(key)
+        if cached is not None:
+            return cached
+    got_slot = _gen_semaphore.acquire(timeout=8)
+    if not got_slot:
+        return 0.0
     try:
         r = subprocess.run([str(FFMPEG_EXE), "-i", str(p)],
                            capture_output=True, timeout=12, creationflags=_BG_FLAGS)
         err = (r.stderr or b"").decode("utf-8", "replace")
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
-        if m:
-            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        dur = (int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))) if m else 0.0
     except Exception:
-        pass
-    return 0.0
+        dur = 0.0
+    finally:
+        _gen_semaphore.release()
+    if key:
+        with _dur_cache_lock:
+            _dur_cache[key] = dur
+            if len(_dur_cache) > 20000:           # simple unbounded-growth guard
+                _dur_cache.clear()
+    return dur
 
 
 def _pick_grid(dur: float):
@@ -3987,9 +4087,10 @@ def sheet(rel):
         return ("not found", 404)
     _media_active[0] = time.time()   # claim the warmer's backoff window — see _gen_sheet
     try:
-        dur = _video_duration(p)
+        mtime = p.stat().st_mtime
+        dur = _video_duration(p, rel, mtime)
         cols, rows, tile_w, tile_h = _pick_grid(dur)
-        out = _sheet_out(rel, p.stat().st_mtime, cols, rows)
+        out = _sheet_out(rel, mtime, cols, rows)
         if not out.exists():
             _gen_sheet(p, out, dur, cols, rows, tile_w, tile_h)
         if out.exists():
@@ -4122,16 +4223,17 @@ def api_triage_delete_creator():
         _lib["items"] = [it for it in _lib["items"] if it["creator"] != creator]
         removed = before - len(_lib["items"])
     pre = creator + "/"
-    try:
-        d2 = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
-        items = d2.get("items", {})
-        for k in [k for k in items if k.startswith(pre)]:
-            items.pop(k, None)
-        d2["items"] = items; d2["count"] = len(items)
-        TAGS_INDEX_F.write_text(json.dumps(d2, ensure_ascii=False), encoding="utf-8")
-        _tags_cache.update(mtime=-1.0, items={})
-    except Exception:
-        pass
+    with _tags_index_lock:
+        try:
+            d2 = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
+            items = d2.get("items", {})
+            for k in [k for k in items if k.startswith(pre)]:
+                items.pop(k, None)
+            d2["items"] = items; d2["count"] = len(items)
+            _atomic_json(TAGS_INDEX_F, d2)
+            _tags_cache.update(mtime=-1.0, items={})
+        except Exception:
+            pass
     _log(f"triage: deleted creator folder '{creator}' ({removed or had} files) -> Recycle Bin")
     return jsonify(ok=True, creator=creator, removed=(removed or had))
 

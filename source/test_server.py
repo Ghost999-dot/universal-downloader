@@ -169,7 +169,8 @@ def test_folder_rejects_traversal(srv, monkeypatch, prof):
     monkeypatch.setattr(srv.subprocess, "Popen", lambda *a, **k: calls.append(a))
     monkeypatch.setattr(srv.sys, "platform", "linux")
     sub = next(iter(srv.SUBDIRS))
-    r = srv.app.test_client().post("/api/folder", json={"type": sub, "profile": prof})
+    origin = {"Origin": f"http://127.0.0.1:{srv.PORT}"}   # same-origin, so CSRF doesn't mask the 400
+    r = srv.app.test_client().post("/api/folder", json={"type": sub, "profile": prof}, headers=origin)
     assert r.status_code == 400 and calls == []
 
 

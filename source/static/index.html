@@ -738,9 +738,16 @@ function rightHtml(job){
   let right="";
   if(isDl){const pct=Math.min(100,Math.max(0,job.progress));right=`<span class="card-pct">${pct>0?pct.toFixed(0)+"%":"…"}</span>`;}
   else if(isFin) right=`<span class="card-pct done">✓</span>`;
-  if(job.status==="error") right+=`<button class="btn" style="padding:4px 8px;font-size:12px" onclick="retryJob('${esc(job.id)}')" title="Retry this download">↻</button>`;
-  if(job.uploader) right+=`<button class="btn" style="padding:4px 8px;font-size:12px" onclick="blockPoster('${esc(job.uploader)}')" title="Block this poster — remove their queue and never download from them again">🚫</button>`;
-  right+=`<button class="btn" style="padding:4px 8px;font-size:12px" onclick="deleteJob('${esc(job.id)}')" title="Remove">✕</button>`;
+  // esc() alone doesn't escape single quotes, so it's not enough to safely drop a value
+  // inside a '...'-quoted onclick attribute — job.uploader in particular comes straight from
+  // yt-dlp's extracted channel name (_safe_name() strips \/:*?"<>| but not apostrophes), so an
+  // ordinary name like "Trey's Channel" could otherwise break out of the string and inject
+  // script. Match blTagRow's existing pattern: esc() for the HTML, then also escape quotes
+  // for the JS string literal they sit inside.
+  const jsq=s=>esc(s).replace(/'/g,"\\'");
+  if(job.status==="error") right+=`<button class="btn" style="padding:4px 8px;font-size:12px" onclick="retryJob('${jsq(job.id)}')" title="Retry this download">↻</button>`;
+  if(job.uploader) right+=`<button class="btn" style="padding:4px 8px;font-size:12px" onclick="blockPoster('${jsq(job.uploader)}')" title="Block this poster — remove their queue and never download from them again">🚫</button>`;
+  right+=`<button class="btn" style="padding:4px 8px;font-size:12px" onclick="deleteJob('${jsq(job.id)}')" title="Remove">✕</button>`;
   return right;
 }
 // structural signature — when this changes the card must be rebuilt, not patched
@@ -1288,8 +1295,25 @@ async function openProfile(i){
   if(it) await fetch("/api/folder",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({type:it.type,profile:it.name})});
 }
 loadLibrary(); scheduleSlow();
-function onFmtChange(){document.getElementById("chkAudio").checked=document.getElementById("selFmt").value==="mp3";}
-function onAudioToggle(){if(document.getElementById("chkAudio").checked)document.getElementById("selFmt").value="mp3";}
+let _lastVideoFmt="mp4";
+function onFmtChange(){
+  const f=document.getElementById("selFmt").value;
+  if(f!=="mp3")_lastVideoFmt=f;
+  document.getElementById("chkAudio").checked=f==="mp3";
+}
+function onAudioToggle(){
+  const sel=document.getElementById("selFmt");
+  // Only ever handled turning audio-only ON (forcing the dropdown to mp3) — unchecking the
+  // box left the dropdown silently stuck on mp3, so the next download stayed audio-only even
+  // though the checkbox now showed unchecked. Remember the format that was selected before
+  // switching to audio-only, and restore it here.
+  if(document.getElementById("chkAudio").checked){
+    if(sel.value!=="mp3")_lastVideoFmt=sel.value;
+    sel.value="mp3";
+  } else if(sel.value==="mp3"){
+    sel.value=_lastVideoFmt;
+  }
+}
 </script>
 
 <script>
@@ -1301,12 +1325,21 @@ function setFace(m){
   document.getElementById('faceLib').classList.toggle('on',lib);
   document.getElementById('faceDl').classList.toggle('on',!lib);
   try{localStorage.setItem('ud_face',m);}catch(e){}
-  if(lib){ if(!_tri.items.length) triLoad(true); triStatus(); }
+  if(lib){
+    // Re-clicking the Library tab while it's already active used to call triStatus() again
+    // on top of an already-running 4s self-rescheduling poll chain. triStatus's own
+    // `_tri.statusTimer=setTimeout(...)` at the end just overwrites the timer id — it doesn't
+    // cancel the chain that id used to point to, so each re-click left one more orphaned,
+    // uncancellable chain polling in the background forever.
+    if(_tri.statusTimer){clearTimeout(_tri.statusTimer);_tri.statusTimer=null;}
+    if(!_tri.items.length) triLoad(true);
+    triStatus();
+  }
   else if(_tri.statusTimer){clearTimeout(_tri.statusTimer);_tri.statusTimer=null;}
 }
 let _triT=null;
 function triDebounced(){clearTimeout(_triT);_triT=setTimeout(()=>triLoad(true),300);}
-function _triParams(){
+function _triFilterParams(){
   const p=new URLSearchParams();
   p.set('q',document.getElementById('triQ').value.trim());
   p.set('creator',document.getElementById('triCreator').value);
@@ -1315,8 +1348,29 @@ function _triParams(){
   if(tg==='mine_no'){ p.set('reviewed','no'); p.set('tagged','any'); }   // hide clips I've taught
   else p.set('tagged',tg);
   p.set('sort',document.getElementById('triSort').value);
+  return p;
+}
+function _triParams(){
+  const p=_triFilterParams();
   p.set('offset',_tri.off);p.set('limit',60);
   return p.toString();
+}
+// Lightweight periodic refresh of just the "N videos · N checked · N with a dick" counts,
+// so they reflect videos downloaded or tagged elsewhere while this tab sits open — without
+// touching the grid itself (would disrupt scroll position / in-progress selection).
+async function triRefreshSummary(){
+  if(_tri.busy||!document.body.classList.contains('mode-lib'))return;
+  try{
+    const p=_triFilterParams();p.set('offset',0);p.set('limit',1);
+    const r=await fetch('/api/library2?'+p.toString());
+    if(!r.ok)return;
+    const j=await r.json();
+    if(j.indexing)return;   // triLoad's own faster poll owns the indexing-in-progress state
+    _tri.total=j.total;
+    const s=j.summary||{};
+    document.getElementById('triSum').textContent=
+      `${s.videos||0} videos · ${s.tagged||0} checked · ${s.dick||0} with a dick · showing ${_tri.items.length}/${_tri.total}`;
+  }catch(e){}
 }
 async function triLoad(reset){
   if(_tri.busy)return;_tri.busy=true;
@@ -1371,13 +1425,11 @@ function triRender(items, append){
   const g=document.getElementById('libGrid');
   const more=document.getElementById('triMore');
   if(!append)g.innerHTML='';
-  const base=append?(_tri.items.length-items.length):0;
   const frag=document.createDocumentFragment();
-  items.forEach((it,k)=>{
-    const i=base+k;
+  items.forEach((it)=>{
     const el=document.createElement('div');el.className='vcard'+(_tri.sel.has(it.rel)?' sel':'');el.dataset.rel=it.rel;
     el.innerHTML=
-      `<div class="lvthumb" onclick="triPreview(${i})">
+      `<div class="lvthumb" onclick="triPreviewByRel('${encodeURIComponent(it.rel)}')">
          <input type="checkbox" class="lvpick" ${_tri.sel.has(it.rel)?'checked':''}
                 onclick="event.stopPropagation();triToggleSel('${encodeURIComponent(it.rel)}',this)">
          <img loading="lazy" src="/thumb/${encodeURI(it.rel)}" data-turl="/thumb/${encodeURI(it.rel)}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)">
@@ -1389,7 +1441,7 @@ function triRender(items, append){
          <div class="lvsub"><span>${it.creator||''}</span><span>${_fmtSz(it.size)}</span></div>
        </div>
        <div class="lvacts">
-         <button class="lvpvbtn" onclick="triPreview(${i})">▶ Preview</button>
+         <button class="lvpvbtn" onclick="triPreviewByRel('${encodeURIComponent(it.rel)}')">▶ Preview</button>
          <button class="lvdel" onclick="triDelete('${encodeURIComponent(it.rel)}',this)">🗑 Delete</button>
        </div>`;
     frag.appendChild(el);
@@ -1519,7 +1571,13 @@ function _pvPlayFrames(){
 function _pvLoadSheet(i,it,attempt){
   const sheet=document.getElementById('pvSheet'), frame=document.getElementById('pvSheetFrame');
   const hint=document.getElementById('pvSheetHint');
-  const stale=()=>!document.body.classList.contains('pv-open')||_tri.pv!==i;
+  // Identity, not position: teach-button advances (pvLabel) splice the tagged item out of
+  // _tri.items and leave _tri.pv at the SAME number, so a slower in-flight fetch for the item
+  // that just got spliced away can pass a plain "_tri.pv!==i" check once a different item
+  // slides into that same slot — overwriting the real preview with the stale one's sprite and
+  // fighting the new auto-cycle interval every ~90ms (the flicker). Compare the actual item
+  // object instead of the index.
+  const stale=()=>!document.body.classList.contains('pv-open')||_tri.items[_tri.pv]!==it;
   sheet.style.display='block';
   // instant backdrop: the single cached poster, until the sprite arrives
   frame.style.backgroundImage="url('/thumb/"+encodeURI(it.rel)+"')";
@@ -1546,6 +1604,17 @@ function _pvLoadSheet(i,it,attempt){
     if(attempt<8){ setTimeout(()=>_pvLoadSheet(i,it,attempt+1), 1000); }
     else if(hint){ hint.textContent='▦ preview unavailable — use ▶ Play video'; hint.classList.remove('building'); }
   });
+}
+function triPreviewByRel(relEnc){
+  // triRender bakes a numeric index into each card's onclick at render time, but a delete
+  // (triDelete/triDeleteSelected) only removes the deleted card's own DOM node and splices
+  // _tri.items — it doesn't re-render the rest of the grid. Every card AFTER the deleted one
+  // then has a baked-in index one slot too high, so clicking it opens the wrong video (or
+  // silently no-ops once the index runs past the end of the shrunk array). Look the item up
+  // by its stable rel at click time instead of trusting the baked-in index.
+  const rel=decodeURIComponent(relEnc);
+  const i=_tri.items.findIndex(x=>x.rel===rel);
+  if(i>=0)triPreview(i);
 }
 function triPreview(i){
   const it=_tri.items[i];if(!it)return;_tri.pv=i;
@@ -1616,6 +1685,13 @@ function ensureVideoJs(){
   return _vjsReady;
 }
 function _pvDestroyVs(){
+  // Clear any still-pending 45s readiness watchdog from a PRIOR _pvVidstack call — unlike the
+  // native-video path (_tri.pvWatch), this used to be a bare local `watch` variable that only
+  // the two event listeners on ITS OWN media element could clear. Reopening the same clip
+  // within 45s left the old watchdog alive; when it fired, stillCurrent() (keyed on the item
+  // object, which hadn't changed) still matched, so it would destroy a second player that had
+  // already loaded fine and force a fallback to native video for no reason.
+  clearTimeout(_tri.vsWatch);
   try{ if(_tri.vsMedia){ try{_tri.vsMedia.pause&&_tri.vsMedia.pause();}catch(e){} } }catch(e){}
   try{ if(_tri.vsEl){ _tri.vsEl.remove(); } }catch(e){}
   _tri.vsEl=null; _tri.vsMedia=null;
@@ -1650,11 +1726,14 @@ function _pvVidstack(i){
                                            // custom element's own connect lifecycle and strand
                                            // its internal hls.js instance mid-attach (readyState
                                            // stuck at 0 forever, no error, no further requests).
-  const bail=()=>{ if(_tri.pv===i){ _pvDestroyVs(); _pvVideoNative(i); } };
+  // Identity, not position — see the matching note in _pvLoadSheet: _tri.pv can get reused
+  // for a different item after a teach-button splice, so compare the actual item object.
+  const stillCurrent=()=>_tri.items[_tri.pv]===it;
+  const bail=()=>{ if(stillCurrent()){ _pvDestroyVs(); _pvVideoNative(i); } };
   // Generous first-open budget: a big file's HLS remux is a one-time ffmpeg stream-copy pass
   // (no re-encode) that can take a while before the FIRST segment is ready; every open after
   // that is served from the cache and starts almost instantly.
-  const watch=setTimeout(()=>{ if(!(media.readyState>=3)) bail(); }, 45000);
+  const watch=_tri.vsWatch=setTimeout(()=>{ if(!(media.readyState>=3)) bail(); }, 45000);
   media.addEventListener('canplay',()=>clearTimeout(watch));
   media.addEventListener('error',()=>{ clearTimeout(watch); bail(); });
   // Time + quality readout under the player (hours shown only once the clip needs them).
@@ -1662,9 +1741,9 @@ function _pvVidstack(i){
     return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(ss).padStart(2,'0');};
   const meta=document.getElementById('pvMeta'), mt=document.getElementById('pvMetaTime'), mq=document.getElementById('pvMetaQuality');
   meta.style.display='flex';
-  media.addEventListener('timeupdate',()=>{ if(_tri.pv===i) mt.textContent=hms(media.currentTime)+' / '+hms(media.duration); });
+  media.addEventListener('timeupdate',()=>{ if(stillCurrent()) mt.textContent=hms(media.currentTime)+' / '+hms(media.duration); });
   media.addEventListener('loadedmetadata',()=>{
-    if(_tri.pv!==i) return;
+    if(!stillCurrent()) return;
     const h=media.videoHeight||0;
     const label=h>=2000?'4K':h>=1400?'1440p':h>=1000?'1080p':h>=700?'720p':h>=460?'480p':h?h+'p':'';
     mq.innerHTML=(label?'<b>'+label+'</b> · ':'')+(it.size?_fmtSz(it.size):'');
@@ -1673,8 +1752,8 @@ function _pvVidstack(i){
 function _pvVideo(i){
   const it=_tri.items[i]; if(!it) return;
   ensureVideoJs()
-    .then(()=>{ if(_tri.pv===i) _pvVidstack(i); })
-    .catch(()=>{ if(_tri.pv===i) _pvVideoNative(i); });
+    .then(()=>{ if(_tri.items[_tri.pv]===it) _pvVidstack(i); })
+    .catch(()=>{ if(_tri.items[_tri.pv]===it) _pvVideoNative(i); });
 }
 function _pvVideoNative(i){
   const it=_tri.items[i];if(!it)return;
@@ -1687,7 +1766,8 @@ function _pvVideoNative(i){
   fb.style.display='none'; v.style.display='';
   const canH264 = v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== '';
   const MAX_RETRY = 3;
-  const stale=()=>!document.body.classList.contains('pv-open')||_tri.pv!==i;
+  // Identity, not position — see the matching note in _pvLoadSheet.
+  const stale=()=>!document.body.classList.contains('pv-open')||_tri.items[_tri.pv]!==it;
   const showFb=()=>{clearTimeout(_tri.pvWatch);if(!stale()){try{v.pause();}catch(e){}v.style.display='none';fb.style.display='block';}};
   const hideFb=()=>{clearTimeout(_tri.pvWatch);if(stale())return;fb.style.display='none';v.style.display='';};
   const load=(attempt)=>{
@@ -1808,6 +1888,7 @@ async function triStatus(){
       le.textContent=s;
     }
   }catch(e){}
+  triRefreshSummary();
   _tri.statusTimer=setTimeout(triStatus, 4000);
 }
 // restore last face

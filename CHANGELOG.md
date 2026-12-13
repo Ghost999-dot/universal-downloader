@@ -16,6 +16,50 @@ Dates are `YYYY-MM-DD`.
   The dashboard, launcher and `/api/download` (userscript bubble) are unaffected.
 - **`/api/folder` rejects path traversal.** The `profile` field must be a single folder name; values
   containing `..`, `/`, `\` or `:` now get a 400 instead of resolving outside the downloads folder.
+- **Both cross-site guards now fail closed.** A request with no `Origin` header at all used to pass
+  both origin checks — the main CSRF guard and a second, separate one in front of the Library ▸ Triage
+  endpoints (label/learn/tag/delete/delete-folder/open-in-player) — as if it were same-origin, instead
+  of being rejected like a mismatched one. The triage guard in particular fronts an endpoint that
+  launches an external video player on an arbitrary local path, so a page that could reach it with no
+  `Origin` was more than a data risk. The launcher's own shutdown call now sends an explicit `Origin` so
+  it still works.
+- **Closed a command-injection path through Mega URLs.** A download request's URL is used, unquoted,
+  to build a `cmd /c` command line for the Mega CLI wrapper on Windows; a URL crafted with shell
+  metacharacters could break out and run arbitrary commands (the "BatBadBut" class of bug). Mega URLs
+  are now checked against a strict whitelist of the characters a real one can contain before they ever
+  reach a shell.
+- **Fixed an XSS gap in job cards.** A poster name or job id containing a `'` could break out of an
+  inline `onclick` handler's string literal; `esc()` HTML-escapes but doesn't escape quotes. Matches the
+  escaping already used for the blocklist tags.
+
+### Triage & queue bugfixes
+- **A clicked triage card could open the wrong video, or do nothing.** Each card's click handler baked
+  in its position in the grid at render time; deleting or teaching (1/2/3 keys) a card removed it from
+  the list without re-numbering the rest, so every card after it opened one slot off (or past the end).
+  Cards are now looked up by file, not position.
+- **A stuck storyboard/HLS load could kill a later, working one.** Reopening the same clip within the
+  45s "is it ready yet" window left the first attempt's watchdog armed; if it fired after the second
+  attempt had already started playing fine, it tore that one down too and fell back to the slower
+  native player for no reason.
+- **Retrying a single download could double-run it.** The per-job retry button reset any job straight
+  to "queued" regardless of its current status, so clicking it (or a stale click) while a job was still
+  `downloading` could get the same job claimed by a second worker thread. It now only re-stages a job
+  that's actually in `error`.
+- **A storyboard request could spawn an ffmpeg process even on a cache hit.** Probing a clip's duration
+  to pick the sprite-sheet grid ran before the cache check, so a repeat request for an already-generated
+  sheet still used an uncapped `ffmpeg -i` call — the same failure mode the concurrency cap was added to
+  prevent. Duration is now cached per file and the probe itself is capped alongside sheet/HLS generation.
+- **"Not taught by me" was hiding almost everything.** The filter checked the raw per-class tag dict
+  that every auto-tagged clip gets, not whether a person had actually reviewed it, so it hid nearly the
+  whole library instead of just what you'd already taught.
+- **Smaller fixes:** the retry counter no longer silently resets on app restart (a clip that had
+  exhausted its retries would quietly get a fresh budget); re-submitting a permanently blocked or
+  dead URL no longer reports it as "already downloading"; the tag index's read-modify-write is now
+  locked and written atomically (two tags landing close together could previously overwrite each
+  other, or truncate the whole index on a crash mid-write); the "with a dick" count on the library
+  summary no longer includes files that were deleted outside the app; clicking the Library tab again
+  while it's already open no longer starts a second background status-poll loop; and unchecking
+  "Audio only" now actually puts the format back to video instead of leaving it stuck on MP3.
 
 ### Engine freshness
 - **yt-dlp update check.** On launch (and every 12 h after) the app asks PyPI for the latest yt-dlp.
