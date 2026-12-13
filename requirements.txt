@@ -2,6 +2,6 @@
 # Dependabot opens a PR when any of these get a new release.
 flask==3.1.3
 waitress==3.0.2
-yt-dlp==2026.12.6
+yt-dlp==2026.12.12
 curl_cffi==0.17.1
 telethon==1.46.0
