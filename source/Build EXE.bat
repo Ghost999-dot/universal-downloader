@@ -7,7 +7,7 @@ echo  Rebuilding Universal_Downloader.exe from source\
 echo ============================================================
 echo.
 echo Installing pinned dependencies + build tools from requirements-dev.txt...
-python -m pip install -r "..\requirements-dev.txt"
+py -3.14 -m pip install -r "..\requirements-dev.txt"
 if errorlevel 1 (
     echo pip install failed. Scroll up for the error.
     if not "%~1"=="auto" pause
@@ -17,14 +17,14 @@ if errorlevel 1 (
 echo.
 if exist "make_icon.py" (
     echo Refreshing the app icon...
-    python make_icon.py
+    py -3.14 make_icon.py
 ) else (
     echo make_icon.py not found - using the committed icon.ico as-is.
 )
 
 echo.
 echo Building... this can take a few minutes.
-python -m PyInstaller --clean --noconfirm --onefile --windowed --name "Universal_Downloader" ^
+py -3.14 -m PyInstaller --clean --noconfirm --onefile --windowed --name "Universal_Downloader" ^
     --icon "icon.ico" ^
     --add-data "static;static" ^
     --add-data "icon.ico;." ^

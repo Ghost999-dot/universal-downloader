@@ -440,6 +440,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <div id="pvSheetHint" style="position:absolute;top:8px;right:10px;font-size:11px;color:#cfc6e6;background:rgba(0,0,0,.5);padding:2px 8px;border-radius:6px;pointer-events:none">▦ storyboard · hover to scrub</div>
   </div>
   <video id="pvVid" controls autoplay muted playsinline preload="auto" style="display:none"></video>
+  <div id="pvVs" style="display:none;width:min(92vw,900px);aspect-ratio:16/9;background:#000;border-radius:10px;overflow:hidden"></div>
   <div id="pvFallback" style="display:none;color:#e6e0f5;text-align:center;max-width:92vw;padding:24px">
     <div style="font-size:15px;margin-bottom:12px">⚠ This clip didn't start streaming in time (the server was busy). Try again, or open it instantly in your video player:</div>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
@@ -1469,10 +1470,16 @@ function _thumbRetry(img){
 }
 // ── Storyboard previewer (DEFAULT) ────────────────────────────────────────────
 // Instead of streaming the clip (flaky on the single-threaded dev server — the "didn't
-// start streaming" fallback), the preview shows ONE sprite image of 30 frames sampled
-// across the whole clip and animates/scrubs it. One image request = as reliable as a
-// thumbnail, no codec, no connection starvation. Full playback is opt-in (▶ Play video).
-const SHEET_COLS=5, SHEET_ROWS=6, SHEET_N=SHEET_COLS*SHEET_ROWS;
+// start streaming" fallback), the preview shows ONE sprite image of frames sampled across
+// the whole clip and animates/scrubs it. One image request = as reliable as a thumbnail,
+// no codec, no connection starvation. Full playback is opt-in (▶ Play video).
+//
+// The server now picks a DENSER grid for longer clips (X-Sheet-Grid header) instead of a
+// flat 30 frames for everything — 30 frames over an 87-minute clip was ~1 frame per 3
+// minutes, which is what made the auto-cycle look like a slow, choppy GIF. Read the grid
+// per-sheet (via fetch, not a bare <img src>, so the header is reachable) and size the
+// scrub math off it — SHEET_COLS/ROWS/N below are just the pre-first-load fallback.
+let SHEET_COLS=5, SHEET_ROWS=6, SHEET_N=30;
 function _pvStopSheet(){ if(_tri.sheetTimer){clearInterval(_tri.sheetTimer);_tri.sheetTimer=null;} }
 function _pvShowFrame(idx){
   const f=document.getElementById('pvSheetFrame'); if(!f)return;
@@ -1482,10 +1489,12 @@ function _pvShowFrame(idx){
 }
 function _pvPlayFrames(){
   _pvStopSheet();
+  // A touch snappier than before (90ms, was 120ms) — combined with the denser grid on long
+  // clips, the auto-cycle reads as smoother motion rather than a slideshow.
   _tri.sheetTimer=setInterval(()=>{
     if(!document.body.classList.contains('pv-open')){_pvStopSheet();return;}
     _tri.sheetIdx=((_tri.sheetIdx||0)+1)%SHEET_N; _pvShowFrame(_tri.sheetIdx);
-  },120);
+  },90);
 }
 function _pvLoadSheet(i,it,attempt){
   const sheet=document.getElementById('pvSheet'), frame=document.getElementById('pvSheetFrame');
@@ -1496,27 +1505,33 @@ function _pvLoadSheet(i,it,attempt){
   frame.style.backgroundImage="url('/thumb/"+encodeURI(it.rel)+"')";
   frame.style.backgroundSize='cover'; frame.style.backgroundPosition='center';
   if(hint)hint.textContent='▦ building storyboard…';
+  if(_tri.sheetObjUrl){ try{URL.revokeObjectURL(_tri.sheetObjUrl);}catch(e){} _tri.sheetObjUrl=null; }
   const url='/sheet/'+encodeURI(it.rel)+(attempt>0?'?r='+attempt:'');
-  const img=new Image();
-  img.onload=()=>{
+  fetch(url).then(r=>{
+    if(!r.ok) throw new Error('not ready');
+    const grid=(r.headers.get('X-Sheet-Grid')||'5x6').split('x').map(n=>parseInt(n,10)||0);
+    const cols=grid[0]||5, rows=grid[1]||6;
+    return r.blob().then(blob=>({cols,rows,blob}));
+  }).then(({cols,rows,blob})=>{
     if(stale())return;
-    frame.style.backgroundImage="url('"+url+"')";
+    SHEET_COLS=cols; SHEET_ROWS=rows; SHEET_N=cols*rows;
+    const objUrl=URL.createObjectURL(blob); _tri.sheetObjUrl=objUrl;
+    frame.style.backgroundImage="url('"+objUrl+"')";
     frame.style.backgroundSize=(SHEET_COLS*100)+'% '+(SHEET_ROWS*100)+'%';
     _tri.sheetIdx=0; _pvShowFrame(0); _pvPlayFrames();
     if(hint)hint.textContent='▦ storyboard · hover to scrub';
-  };
-  img.onerror=()=>{   // sheet not ready yet (still generating) — retry a few times, else keep the poster
+  }).catch(()=>{   // sheet not ready yet (still generating) — retry a few times, else keep the poster
     if(stale())return;
     if(attempt<5){ setTimeout(()=>_pvLoadSheet(i,it,attempt+1), 1000); }
     else if(hint){ hint.textContent='▦ preview unavailable — use ▶ Play video'; }
-  };
-  img.src=url;
+  });
 }
 function triPreview(i){
   const it=_tri.items[i];if(!it)return;_tri.pv=i;
   document.body.classList.add('pv-open');
   _pauseThumbs();
   _pvStopSheet();
+  _pvDestroyVs();
   const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
   clearTimeout(_tri.pvWatch);
   try{v.pause();}catch(e){} v.onerror=null; v.removeAttribute('src'); try{v.load();}catch(e){}
@@ -1537,9 +1552,97 @@ function _pvScrub(e){
 function _pvScrubEnd(){ if(_tri.pv>=0 && document.getElementById('pvSheet').style.display!=='none') _pvPlayFrames(); }
 
 // ── Full-video playback (opt-in) ──────────────────────────────────────────────
+// Default player: Video.js 10 (https://videojs.org/docs/guides/installation/html), the
+// skinned <video-player>/<video-skin> web components, with Video.js's official hls.js-backed
+// <hlsjs-video> media element for the HLS source — the combo the Video.js CLI itself hands
+// back for an existing plain-HTML page + an .m3u8 source (`npx @videojs/cli agents init
+// --method cdn --framework html --media hls`). This replaces an earlier plain <video>+bare
+// hls.js build (itself a replacement for Vidstack, whose own HLS provider was slow/flaky and
+// which the project calls deprecated in favour of Video.js 10) — same hls.js engine
+// underneath, now with Video.js's real skin (progress bar, CC, fullscreen) instead of native
+// browser controls. Loaded lazily from the CDN on first use. If the CDN is blocked or the
+// codec is unsupported, we fall back to the bare progressive <video> path (_pvVideoNative)
+// which keeps its own retry / "open in your player" fallback.
+let _vjsReady=null;
+function ensureVideoJs(){
+  if(_vjsReady) return _vjsReady;
+  _vjsReady=new Promise((resolve,reject)=>{
+    try{
+      if(window.customElements && customElements.get('hlsjs-video')){ resolve(true); return; }
+      if(!document.querySelector('script[data-vjs="core"]')){
+        const s=document.createElement('script'); s.type='module';
+        s.src='https://cdn.jsdelivr.net/npm/@videojs/cdn@10.9.0/video.js';
+        s.setAttribute('data-vjs','core');
+        s.onerror=()=>reject(new Error('videojs cdn load failed'));
+        document.head.appendChild(s);
+      }
+      if(!document.querySelector('script[data-vjs="hlsjs"]')){
+        const s=document.createElement('script'); s.type='module';
+        s.src='https://cdn.jsdelivr.net/npm/@videojs/cdn@10.9.0/media/hlsjs-video.js';
+        s.setAttribute('data-vjs','hlsjs');
+        s.onerror=()=>reject(new Error('videojs hlsjs-video cdn load failed'));
+        document.head.appendChild(s);
+      }
+      Promise.all([
+        customElements.whenDefined('video-player'),
+        customElements.whenDefined('video-skin'),
+        customElements.whenDefined('hlsjs-video'),
+      ]).then(()=>resolve(true));
+      setTimeout(()=>reject(new Error('videojs load timeout')), 9000);
+    }catch(e){ reject(e); }
+  });
+  _vjsReady.catch(()=>{ _vjsReady=null; });   // let a later attempt retry after a failure
+  return _vjsReady;
+}
+function _pvDestroyVs(){
+  try{ if(_tri.vsMedia){ try{_tri.vsMedia.pause&&_tri.vsMedia.pause();}catch(e){} } }catch(e){}
+  try{ if(_tri.vsEl){ _tri.vsEl.remove(); } }catch(e){}
+  _tri.vsEl=null; _tri.vsMedia=null;
+  const w=document.getElementById('pvVs'); if(w){ w.style.display='none'; w.innerHTML=''; }
+}
+function _pvVidstack(i){
+  const it=_tri.items[i]; if(!it) return;
+  _pvStopSheet();
+  const sheet=document.getElementById('pvSheet'); if(sheet) sheet.style.display='none';
+  const nv=document.getElementById('pvVid'); if(nv){ try{nv.pause();}catch(e){} nv.onerror=null; nv.removeAttribute('src'); try{nv.load();}catch(e){} nv.style.display='none'; }
+  const fb=document.getElementById('pvFallback'); if(fb) fb.style.display='none';
+  _pvDestroyVs();
+  const wrap=document.getElementById('pvVs'); wrap.style.display=''; wrap.innerHTML='';
+  // HLS, not the raw file: a plain progressive <video> on a multi-hundred-MB clip must prime
+  // its whole media cache before canplay fires and can simply never finish on big files. HLS
+  // (ffmpeg -c copy — no re-encode, the library is already browser-safe H.264/AAC) only needs
+  // ONE ~6s segment to start, so startup stops scaling with file size. Cached after first open.
+  const url='/hls/'+encodeURI(it.rel)+'.m3u8';
+  const player=document.createElement('video-player');
+  const skin=document.createElement('video-skin');
+  skin.style.display='block'; skin.style.width='100%'; skin.style.height='100%';
+  const media=document.createElement('hlsjs-video');
+  media.setAttribute('src', url);
+  media.setAttribute('playsinline','');
+  media.setAttribute('autoplay',''); media.setAttribute('muted','');
+  try{ media.autoplay=true; media.muted=true; }catch(e){}
+  skin.appendChild(media);
+  player.appendChild(skin);
+  wrap.appendChild(player);
+  _tri.vsEl=player; _tri.vsMedia=media;
+  const bail=()=>{ if(_tri.pv===i){ _pvDestroyVs(); _pvVideoNative(i); } };
+  // Generous first-open budget: a big file's HLS remux is a one-time ffmpeg stream-copy pass
+  // (no re-encode) that can take a while before the FIRST segment is ready; every open after
+  // that is served from the cache and starts almost instantly.
+  const watch=setTimeout(()=>{ if(!(media.readyState>=3)) bail(); }, 45000);
+  media.addEventListener('canplay',()=>clearTimeout(watch));
+  media.addEventListener('error',()=>{ clearTimeout(watch); bail(); });
+}
 function _pvVideo(i){
+  const it=_tri.items[i]; if(!it) return;
+  ensureVideoJs()
+    .then(()=>{ if(_tri.pv===i) _pvVidstack(i); })
+    .catch(()=>{ if(_tri.pv===i) _pvVideoNative(i); });
+}
+function _pvVideoNative(i){
   const it=_tri.items[i];if(!it)return;
   _pvStopSheet();
+  _pvDestroyVs();
   document.getElementById('pvSheet').style.display='none';
   const url='/media/'+encodeURI(it.rel);
   const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
@@ -1606,7 +1709,7 @@ async function triLearnNow(){
   }catch(e){}
   setTimeout(triStatus,1800);
 }
-function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
+function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();_pvDestroyVs();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
 async function pvNav(dir){
   let n=_tri.pv+dir;
   if(n>=_tri.items.length-2&&!_tri.done&&!_tri.busy){await triLoad(false);}

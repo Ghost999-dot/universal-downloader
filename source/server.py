@@ -3584,6 +3584,109 @@ def media(rel):
     return send_file(str(p), conditional=True)     # Range support -> instant seek/preview
 
 
+# ── On-demand HLS (fixes big files that spin forever in the <video>/MSE path) ──────────────
+# A plain progressive <video> on a multi-hundred-MB file must prime its whole media cache
+# before `canplay` fires — on localhost that priming can simply never finish for very long
+# clips, even though /media itself serves Range requests in milliseconds. HLS sidesteps this
+# structurally: the player only ever needs ONE small (~6s) segment to start, so startup time
+# stops scaling with file size. This is exactly the mechanism ani.pm / Jellyfin / Plex use.
+# Because the library's files are already browser-safe H.264 (Constrained Baseline) + AAC,
+# ffmpeg does a pure STREAM COPY (-c copy) — no re-encode, just a fast one-time repackage —
+# cached on disk so every open after the first is instant.
+HLS_DIR      = ML_DIR_APP / "hls"
+_hls_inflight = set()
+_hls_lock     = threading.Lock()
+_SEG_RE       = re.compile(r"^seg_\d{5}\.ts$")
+
+
+def _hls_key(rel: str, mtime) -> str:
+    return hashlib.md5(f"hls:{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
+
+
+def _ensure_hls(p: Path, outdir: Path):
+    """One-shot ffmpeg -c copy remux into an HLS VOD playlist (TS segments). Deduped so two
+    opens of the same file don't both remux; atomic rename so a reader never sees a half
+    written playlist."""
+    idx = outdir / "index.m3u8"
+    if idx.exists():
+        return idx
+    if not FFMPEG_EXE.exists():
+        return None
+    k = str(outdir)
+    with _hls_lock:
+        if k in _hls_inflight:
+            busy = True
+        else:
+            _hls_inflight.add(k); busy = False
+    if busy:                               # another request is already remuxing — wait for it
+        for _ in range(300):               # up to ~90s for a big file's one-time remux
+            if idx.exists():
+                return idx
+            time.sleep(0.3)
+        return idx if idx.exists() else None
+    try:
+        outdir.mkdir(parents=True, exist_ok=True)
+        tmp_idx = outdir / "index.tmp.m3u8"
+        cmd = [str(FFMPEG_EXE), "-y", "-i", str(p),
+               "-map", "0:v:0", "-map", "0:a:0?",
+               "-c", "copy",                                    # NEVER re-encode
+               "-f", "hls", "-hls_time", "6",
+               "-hls_playlist_type", "vod",
+               "-hls_segment_type", "mpegts",
+               "-hls_flags", "independent_segments",
+               "-hls_segment_filename", str(outdir / "seg_%05d.ts"),
+               str(tmp_idx)]
+        subprocess.run(cmd, capture_output=True, timeout=900, creationflags=_BG_FLAGS)
+        if tmp_idx.exists() and tmp_idx.stat().st_size > 0:
+            try: os.replace(tmp_idx, idx)
+            except Exception: pass
+        return idx if idx.exists() else None
+    except Exception:
+        return None
+    finally:
+        with _hls_lock:
+            _hls_inflight.discard(k)
+
+
+@app.route("/hls/<path:rel>")
+def hls_playlist(rel):
+    """rel on the wire is '<relpath>.m3u8' (mirrors /media's plain relpath routing). Builds
+    (or reuses) the cached HLS remux and rewrites segment names to the /hls/seg/ route."""
+    if not rel.endswith(".m3u8"):
+        return ("not found", 404)
+    real_rel = rel[:-5]
+    p = _safe_media(real_rel)
+    if not p:
+        return ("not found", 404)
+    _media_active[0] = time.time()
+    key = _hls_key(real_rel, p.stat().st_mtime)
+    outdir = HLS_DIR / key
+    idx = _ensure_hls(p, outdir)
+    if not idx:
+        return ("hls remux failed", 500)
+    try:
+        body = idx.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return ("hls remux failed", 500)
+    body = body.replace("seg_", f"/hls/seg/{key}/seg_")
+    resp = Response(body, mimetype="application/vnd.apple.mpegurl")
+    resp.headers["Cache-Control"] = "no-cache"   # tiny; segments below carry the real cache
+    return resp
+
+
+@app.route("/hls/seg/<key>/<name>")
+def hls_segment(key, name):
+    if not re.fullmatch(r"[0-9a-f]{32}", key) or not _SEG_RE.match(name):
+        return ("not found", 404)
+    f = HLS_DIR / key / name
+    if not f.exists():
+        return ("not found", 404)
+    _media_active[0] = time.time()
+    resp = send_file(str(f), conditional=True, mimetype="video/mp2t")
+    resp.headers["Cache-Control"] = "public, max-age=86400"
+    return resp
+
+
 def _thumb_out(rel: str, mtime) -> Path:
     key = hashlib.md5(f"{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
     return THUMB_DIR / (key + ".jpg")
@@ -3651,16 +3754,35 @@ def _video_duration(p: Path) -> float:
     return 0.0
 
 
-def _sheet_out(rel: str, mtime) -> Path:
-    key = hashlib.md5(f"sheet:{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
+def _pick_grid(dur: float):
+    """More cells for longer clips: the OLD fixed 30-frame grid meant 1 sampled frame per
+    ~3 minutes on an 87-minute clip — too coarse, which is what reads as a slow/choppy GIF.
+    Tile size shrinks as the grid grows so the total sheet image stays roughly the same
+    size regardless of tier. Capped at 8x8=64 (not higher) to keep the single ffmpeg
+    command built in _gen_sheet comfortably under Windows' command-line length limit."""
+    if dur <= 1200:                  # <= 20 min — unchanged, already fine-grained enough
+        return SHEET_COLS, SHEET_ROWS, 426, 240
+    if dur <= 3600:                  # <= 60 min
+        return 7, 7, 320, 180
+    return 8, 8, 280, 158            # longer
+
+
+def _sheet_out(rel: str, mtime, cols: int, rows: int) -> Path:
+    key = hashlib.md5(f"sheet:{rel}:{int(mtime)}:{cols}x{rows}".encode("utf-8", "ignore")).hexdigest()
     return SHEET_DIR / (key + ".jpg")
 
 
-def _gen_sheet(p: Path, out: Path) -> bool:
-    """One storyboard sprite: SHEET_COLS×SHEET_ROWS frames sampled evenly across the whole
-       clip, tiled into a single JPEG. The previewer animates/scrubs this ONE image — no
-       video streaming, no codec, no connection starvation — so it's immune to the dev-server
-       stalls that make the <video> preview flaky in the app's browser pane."""
+def _gen_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int, tile_h: int) -> bool:
+    """Storyboard sprite: cols×rows frames sampled evenly across the whole clip, tiled into
+       one JPEG. The previewer animates/scrubs this ONE image — no video streaming, no codec,
+       no connection starvation.
+
+       Each frame is grabbed with its OWN fast keyframe seek (-ss before its -i) instead of
+       decoding the whole file: the old approach used an `fps=` filter that had to DECODE
+       THE ENTIRE CLIP just to sample a few dozen frames — minutes of CPU on an 87-minute
+       file. All the seeks run in a SINGLE ffmpeg process (one -ss/-i pair per frame, combined
+       via filter_complex concat+tile) so there's no per-frame process-spawn overhead either —
+       this makes generation roughly O(frame count), not O(clip duration)."""
     if out.exists():
         return True
     if not FFMPEG_EXE.exists():
@@ -3677,22 +3799,33 @@ def _gen_sheet(p: Path, out: Path) -> bool:
         else:
             _sheet_inflight.add(k); busy = False
     if busy:                                            # another open is already making it — wait for it
-        for _ in range(80):
+        for _ in range(600):                            # up to ~120s, matching the generation timeout below
             if out.exists():
                 return True
             time.sleep(0.2)
         return out.exists()
     try:
         SHEET_DIR.mkdir(parents=True, exist_ok=True)
-        n = SHEET_COLS * SHEET_ROWS
-        dur = _video_duration(p)
-        fps = f"{n}/{dur:.3f}" if dur and dur > 0.5 else "1/2"   # spread n frames across the whole clip
-        vf = (f"fps={fps},scale=426:240:force_original_aspect_ratio=increase,"
-              f"crop=426:240,tile={SHEET_COLS}x{SHEET_ROWS}")
+        n = cols * rows
+        d = dur if dur and dur > 0.5 else 2.0
+        step = d / n
+        cmd = [str(FFMPEG_EXE), "-y"]
+        for i in range(n):
+            cmd += ["-ss", f"{max(0.0, i * step):.3f}", "-i", str(p)]
+        parts = [
+            f"[{i}:v]trim=start_frame=0:end_frame=1,"
+            f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=increase,"
+            f"crop={tile_w}:{tile_h},setpts=PTS-STARTPTS[v{i}]"
+            for i in range(n)
+        ]
+        parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0,tile={cols}x{rows}[out]")
         tmp = out.with_suffix(".tmp.jpg")
-        subprocess.run([str(FFMPEG_EXE), "-y", "-i", str(p), "-vf", vf,
-                        "-frames:v", "1", "-q:v", "5", "-an", "-sn", str(tmp)],
-                       capture_output=True, timeout=30, creationflags=_BG_FLAGS)
+        cmd += ["-filter_complex", ";".join(parts), "-map", "[out]",
+                "-frames:v", "1", "-update", "1", "-q:v", "5", str(tmp)]
+        # Re-stamp right before the heavy part: a 64-seek remux can run past the warmer's
+        # 8s backoff window, and we don't want it waking up mid-generation and stealing CPU.
+        _media_active[0] = time.time()
+        subprocess.run(cmd, capture_output=True, timeout=120, creationflags=_BG_FLAGS)
         if tmp.exists() and tmp.stat().st_size > 0:
             try: os.replace(tmp, out)
             except Exception: pass
@@ -3811,14 +3944,17 @@ def sheet(rel):
     p = _safe_media(rel)
     if not p:
         return ("not found", 404)
+    _media_active[0] = time.time()   # claim the warmer's backoff window — see _gen_sheet
     try:
-        out = _sheet_out(rel, p.stat().st_mtime)
+        dur = _video_duration(p)
+        cols, rows, tile_w, tile_h = _pick_grid(dur)
+        out = _sheet_out(rel, p.stat().st_mtime, cols, rows)
         if not out.exists():
-            _gen_sheet(p, out)
+            _gen_sheet(p, out, dur, cols, rows, tile_w, tile_h)
         if out.exists():
             resp = send_file(str(out), mimetype="image/jpeg")
             resp.headers["Cache-Control"] = "public, max-age=86400"
-            resp.headers["X-Sheet-Grid"] = f"{SHEET_COLS}x{SHEET_ROWS}"
+            resp.headers["X-Sheet-Grid"] = f"{cols}x{rows}"
             return resp
     except Exception:
         pass

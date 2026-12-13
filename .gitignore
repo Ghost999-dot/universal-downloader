@@ -46,6 +46,7 @@ ml/dataset/
 ml/model/
 ml/thumbs/
 ml/sheets/
+ml/hls/
 ml/user_labels.jsonl
 ml/*.jsonl
 ml/tags_index.json
