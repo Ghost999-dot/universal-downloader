@@ -3272,6 +3272,8 @@ ML_PY        = ML_DIR_APP / ".venv" / "Scripts" / "python.exe"
 TAGS_INDEX_F = ML_DIR_APP / "tags_index.json"
 MODEL_F      = ML_DIR_APP / "model" / "dick_vs_dildo.joblib"
 THUMB_DIR    = ML_DIR_APP / "thumbs"
+SHEET_DIR    = ML_DIR_APP / "sheets"      # storyboard sprite sheets for the previewer
+SHEET_COLS, SHEET_ROWS = 5, 6             # 30 frames sampled across each clip (keep in sync with the UI)
 VIDEOS_ROOT  = DL_ROOT / "videos"
 _LIB_VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts", ".flv"}
 
@@ -3279,6 +3281,7 @@ _lib        = {"items": [], "ts": 0.0, "building": False, "ready": False}
 _lib_lock   = threading.Lock()
 _thumb_prio    = []                 # rels the user is looking at RIGHT NOW (warm these first)
 _thumb_inflight = set()             # thumbs being generated (route + warmer dedupe)
+_sheet_inflight = set()             # storyboard sheets being generated (dedupe concurrent opens)
 _thumb_lock    = threading.Lock()
 _thumb_warm    = {"started": False, "done": 0}
 _media_active  = [0.0]              # last time a clip was streamed — warmer yields to playback
@@ -3634,6 +3637,73 @@ def _gen_thumb(p: Path, out: Path) -> bool:
             _thumb_inflight.discard(k)
 
 
+def _video_duration(p: Path) -> float:
+    """Clip length in seconds, parsed from ffmpeg's banner (no ffprobe dependency)."""
+    try:
+        r = subprocess.run([str(FFMPEG_EXE), "-i", str(p)],
+                           capture_output=True, timeout=12, creationflags=_BG_FLAGS)
+        err = (r.stderr or b"").decode("utf-8", "replace")
+        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", err)
+        if m:
+            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    except Exception:
+        pass
+    return 0.0
+
+
+def _sheet_out(rel: str, mtime) -> Path:
+    key = hashlib.md5(f"sheet:{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
+    return SHEET_DIR / (key + ".jpg")
+
+
+def _gen_sheet(p: Path, out: Path) -> bool:
+    """One storyboard sprite: SHEET_COLS×SHEET_ROWS frames sampled evenly across the whole
+       clip, tiled into a single JPEG. The previewer animates/scrubs this ONE image — no
+       video streaming, no codec, no connection starvation — so it's immune to the dev-server
+       stalls that make the <video> preview flaky in the app's browser pane."""
+    if out.exists():
+        return True
+    if not FFMPEG_EXE.exists():
+        return False
+    try:
+        if p.stat().st_size < 80_000:                  # too small to hold frames (likely mid-download)
+            return False
+    except Exception:
+        return False
+    k = out.name
+    with _thumb_lock:
+        if k in _sheet_inflight:
+            busy = True
+        else:
+            _sheet_inflight.add(k); busy = False
+    if busy:                                            # another open is already making it — wait for it
+        for _ in range(80):
+            if out.exists():
+                return True
+            time.sleep(0.2)
+        return out.exists()
+    try:
+        SHEET_DIR.mkdir(parents=True, exist_ok=True)
+        n = SHEET_COLS * SHEET_ROWS
+        dur = _video_duration(p)
+        fps = f"{n}/{dur:.3f}" if dur and dur > 0.5 else "1/2"   # spread n frames across the whole clip
+        vf = (f"fps={fps},scale=426:240:force_original_aspect_ratio=increase,"
+              f"crop=426:240,tile={SHEET_COLS}x{SHEET_ROWS}")
+        tmp = out.with_suffix(".tmp.jpg")
+        subprocess.run([str(FFMPEG_EXE), "-y", "-i", str(p), "-vf", vf,
+                        "-frames:v", "1", "-q:v", "5", "-an", "-sn", str(tmp)],
+                       capture_output=True, timeout=30, creationflags=_BG_FLAGS)
+        if tmp.exists() and tmp.stat().st_size > 0:
+            try: os.replace(tmp, out)
+            except Exception: pass
+        return out.exists()
+    except Exception:
+        return False
+    finally:
+        with _thumb_lock:
+            _sheet_inflight.discard(k)
+
+
 def _downloads_active() -> bool:
     """True if any job is currently downloading — the warmer backs off so it never
        starves active downloads (or the /media stream they compete with for disk)."""
@@ -3732,6 +3802,27 @@ def thumb(rel):
         pass
     resp = ("not ready", 404)
     return resp
+
+
+@app.route("/sheet/<path:rel>")
+def sheet(rel):
+    """Storyboard sprite for the previewer. Generated on demand (one preview at a time)
+       and cached; the frontend animates/scrubs it in place of streaming the clip."""
+    p = _safe_media(rel)
+    if not p:
+        return ("not found", 404)
+    try:
+        out = _sheet_out(rel, p.stat().st_mtime)
+        if not out.exists():
+            _gen_sheet(p, out)
+        if out.exists():
+            resp = send_file(str(out), mimetype="image/jpeg")
+            resp.headers["Cache-Control"] = "public, max-age=86400"
+            resp.headers["X-Sheet-Grid"] = f"{SHEET_COLS}x{SHEET_ROWS}"
+            return resp
+    except Exception:
+        pass
+    return ("not ready", 404)
 
 
 @app.route("/api/triage/status")

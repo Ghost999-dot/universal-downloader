@@ -45,6 +45,7 @@ Start Universal Downloader.bat
 ml/dataset/
 ml/model/
 ml/thumbs/
+ml/sheets/
 ml/user_labels.jsonl
 ml/*.jsonl
 ml/tags_index.json
