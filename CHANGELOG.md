@@ -27,6 +27,23 @@ Dates are `YYYY-MM-DD`.
   the tests, builds `Universal_Downloader.exe` on Windows with that yt-dlp pinned, and publishes it as a
   release tagged `exe-ytdlp-<version>` (with a SHA-256). Can also be run by hand, with a force option.
 
+### Preview reliability & player redesign
+- **Fixed the "black screen, nothing loads" bug in Library ▸ Triage.** Opening several uncached clips
+  back-to-back (hitting **Next**, or tagging fast with the **1/2/3** teach keys, which auto-advance)
+  could occasionally make the whole app look frozen. Root cause: sprite-sheet/HLS generation had no cap
+  on how many ffmpeg jobs could run at once, so enough of them starting together could exhaust the
+  server's entire thread pool — even an unrelated `/api/info` poll would hang. Generation is now capped
+  to 2 concurrent jobs with a short fail-fast timeout, and a single stuck ffmpeg process (seen hanging on
+  an otherwise-tiny clip) can no longer hold a slot for minutes — its timeout dropped from 120s/900s to
+  30s/120s.
+- **Fixed a DOM-ordering race in the Video.js mount** that could permanently strand playback (stuck
+  loading forever, no error) when a new preview was opened before the previous one's player had fully
+  attached.
+- **Restyled the triage previewer** to a dark, slim theme — amber primary actions ("Play video"), muted
+  dark pill buttons for Next/Player app/Close, softer green/red teach buttons — replacing the old purple
+  block buttons. Added a live time/quality readout under the player and a pulsing indicator while a
+  storyboard preview is still generating, so a multi-second wait no longer looks frozen.
+
 ---
 
 ## [1.9.2] — 2026-10-06 — Auto-versioning

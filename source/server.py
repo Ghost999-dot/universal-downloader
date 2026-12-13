@@ -3598,6 +3598,21 @@ _hls_inflight = set()
 _hls_lock     = threading.Lock()
 _SEG_RE       = re.compile(r"^seg_\d{5}\.ts$")
 
+# Shared across sheet AND hls generation: each is a real ffmpeg subprocess that occupies its
+# waitress request-thread for the whole remux (seconds to tens of seconds). Opening several
+# DIFFERENT uncached clips in quick succession (e.g. rapid-tagging through the library with
+# the 1/2/3 teach buttons, which auto-advance) used to let each one spawn its own job with no
+# cap — enough of those running at once could exhaust the 24-thread pool entirely, so even a
+# plain /api/info poll would hang (the "whole app goes black" bug). Capping concurrent jobs,
+# and failing FAST (short acquire timeout) instead of queuing for up to two minutes, keeps the
+# rest of the app responsive. Measured: raising this to 3 let several concurrent jobs share
+# the CPU, which made EACH one noticeably slower (a short clip's sheet took ~17s under 3-way
+# contention vs. a single large file's sheet taking ~14s totally alone) — net worse, since on
+# one machine throughput for this CPU-bound work is better with fewer jobs each running at
+# full speed than more jobs fighting each other for cores. 2 balances that against still
+# letting a second request start before the first fully finishes.
+_gen_semaphore = threading.BoundedSemaphore(2)
+
 
 def _hls_key(rel: str, mtime) -> str:
     return hashlib.md5(f"hls:{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
@@ -3619,11 +3634,16 @@ def _ensure_hls(p: Path, outdir: Path):
         else:
             _hls_inflight.add(k); busy = False
     if busy:                               # another request is already remuxing — wait for it
-        for _ in range(300):               # up to ~90s for a big file's one-time remux
+        for _ in range(200):               # up to ~60s for a big file's one-time remux
             if idx.exists():
                 return idx
             time.sleep(0.3)
         return idx if idx.exists() else None
+    got_slot = _gen_semaphore.acquire(timeout=8)   # cap concurrent heavy ffmpeg jobs (see above)
+    if not got_slot:
+        with _hls_lock:
+            _hls_inflight.discard(k)
+        return None                        # fail fast; client (or its own retry/watchdog) tries again
     try:
         outdir.mkdir(parents=True, exist_ok=True)
         tmp_idx = outdir / "index.tmp.m3u8"
@@ -3636,7 +3656,11 @@ def _ensure_hls(p: Path, outdir: Path):
                "-hls_flags", "independent_segments",
                "-hls_segment_filename", str(outdir / "seg_%05d.ts"),
                str(tmp_idx)]
-        subprocess.run(cmd, capture_output=True, timeout=900, creationflags=_BG_FLAGS)
+        # -c copy is a pure stream-copy remux (no re-encode) — even an 824MB file measured
+        # ~4s. 900s let one stuck/misbehaving ffmpeg process hold a semaphore slot for up to
+        # 15 MINUTES, which is how a single bad file could make generation look "stuck
+        # forever" for everyone else. Kill it well before that and let the client retry.
+        subprocess.run(cmd, capture_output=True, timeout=120, creationflags=_BG_FLAGS)
         if tmp_idx.exists() and tmp_idx.stat().st_size > 0:
             try: os.replace(tmp_idx, idx)
             except Exception: pass
@@ -3644,6 +3668,7 @@ def _ensure_hls(p: Path, outdir: Path):
     except Exception:
         return None
     finally:
+        _gen_semaphore.release()
         with _hls_lock:
             _hls_inflight.discard(k)
 
@@ -3799,11 +3824,21 @@ def _gen_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int
         else:
             _sheet_inflight.add(k); busy = False
     if busy:                                            # another open is already making it — wait for it
-        for _ in range(600):                            # up to ~120s, matching the generation timeout below
+        for _ in range(200):                            # up to ~40s before giving up and letting the client retry
             if out.exists():
                 return True
             time.sleep(0.2)
         return out.exists()
+    # Cap concurrent heavy ffmpeg jobs (shared with _ensure_hls — see _gen_semaphore above):
+    # opening several different uncached clips in a row (e.g. tagging through with Next) used
+    # to let each one spawn its own job with no limit, which could exhaust the whole waitress
+    # thread pool and hang the entire app, not just video playback. Fail fast instead of
+    # queuing for up to two minutes — the front end retries the sheet fetch on its own.
+    got_slot = _gen_semaphore.acquire(timeout=8)
+    if not got_slot:
+        with _thumb_lock:
+            _sheet_inflight.discard(k)
+        return False
     try:
         SHEET_DIR.mkdir(parents=True, exist_ok=True)
         n = cols * rows
@@ -3825,7 +3860,12 @@ def _gen_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int
         # Re-stamp right before the heavy part: a 64-seek remux can run past the warmer's
         # 8s backoff window, and we don't want it waking up mid-generation and stealing CPU.
         _media_active[0] = time.time()
-        subprocess.run(cmd, capture_output=True, timeout=120, creationflags=_BG_FLAGS)
+        # 30s is generous: the heaviest grid (8x8, 64 frames) on an 87-minute file measured
+        # ~14s running alone. A single file that stalls ffmpeg's seeking (observed on an
+        # otherwise-tiny 3MB clip — short files can make ffmpeg's -ss probing behave oddly)
+        # used to hold one of only 2 generation slots for up to 120s, making every other
+        # preview look "stuck" for that whole time. Kill it well before that and retry.
+        subprocess.run(cmd, capture_output=True, timeout=30, creationflags=_BG_FLAGS)
         if tmp.exists() and tmp.stat().st_size > 0:
             try: os.replace(tmp, out)
             except Exception: pass
@@ -3833,6 +3873,7 @@ def _gen_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int
     except Exception:
         return False
     finally:
+        _gen_semaphore.release()
         with _thumb_lock:
             _sheet_inflight.discard(k)
 
