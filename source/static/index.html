@@ -6,6 +6,8 @@
 <meta name="theme-color" content="#080a12">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNiMDZiZmYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNmQyOGQ5Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPgogIDwhLS0gb3JiaXQgcmluZzogdGhlICJ1bml2ZXJzYWwiIG5vZCAtLT4KICA8Y2lyY2xlIGN4PSIzMiIgY3k9IjI5IiByPSIxNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utb3BhY2l0eT0iMC4yMCIgc3Ryb2tlLXdpZHRoPSIzIi8+CiAgPCEtLSBkb3dubG9hZCBhcnJvdyAtLT4KICA8cGF0aCBkPSJNMzIgMTQgVjMzIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTIyIDI1IGwxMCAxMCBsMTAgLTEwIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPCEtLSB0cmF5IC8gaW5ib3ggLS0+CiAgPHBhdGggZD0iTTE3IDQxIHY0IGE1IDUgMCAwIDAgNSA1IGgyMCBhNSA1IDAgMCAwIDUgLTUgdi00IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=">
 <title>Universal Downloader</title>
+<link rel="stylesheet" href="https://vjs.zencdn.net/8.23.4/video-js.css">
+<script defer src="https://vjs.zencdn.net/8.23.4/video.min.js"></script>
 <style>
 /* ════════════════════════════════════════════════════════════════════════════
    Universal Downloader — "Aurora" theme (ani.pm-inspired)
@@ -384,15 +386,25 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  .vcard.sel{outline:3px solid var(--accent-2);outline-offset:-2px}
  .vcard .lvpick{position:absolute;right:7px;top:7px;width:22px;height:22px;z-index:4;cursor:pointer;accent-color:var(--accent-2)}
  #triMore{grid-column:1/-1;text-align:center;padding:16px;color:#8f88ab}
- #libPv{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:70;display:none;
-   flex-direction:column;align-items:center;justify-content:center;gap:10px}
+ #libPv{position:fixed;inset:0;background:radial-gradient(ellipse at 50% 10%,rgba(87,68,150,.18),transparent 55%),rgba(4,5,10,.96);z-index:70;display:none;
+   flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
  body.pv-open #libPv{display:flex}
- #libPv video{max-width:94vw;max-height:78vh;border-radius:10px;background:#000}
- #libPv .pvbar{display:flex;gap:10px;align-items:center;color:#ccc;font-size:13px;flex-wrap:wrap;justify-content:center}
- #libPv .pvbar button{font-size:14px;padding:9px 16px;border-radius:9px;border:0;cursor:pointer;font-weight:700}
- #libPv .pvdel{background:#b71c1c;color:#fff}#libPv .pvnext{background:#241d3c;color:#cfc7f0}
- #libPv .pvclose{background:#333;color:#ccc}
- #libPv .pvname{max-width:90vw;color:#bbb;font-size:12px;text-align:center;word-break:break-all}
+ #libPv .pvname{width:min(1100px,94vw);color:#e8e5f4;font-size:13px;text-align:left;word-break:break-all;opacity:.9}
+ #libPv .pv-player-wrap{width:min(1100px,94vw);max-height:72vh;aspect-ratio:16/9;background:#000;border:1px solid rgba(255,255,255,.10);border-radius:16px;overflow:hidden;box-shadow:0 24px 90px rgba(0,0,0,.55)}
+ #libPv .video-js{width:100%;height:100%;font-family:inherit;background:#000}
+ #libPv .video-js .vjs-tech{object-fit:contain}
+ #libPv .video-js .vjs-control-bar{height:3.5em;background:linear-gradient(transparent,rgba(0,0,0,.88))}
+ #libPv .video-js .vjs-play-progress,#libPv .video-js .vjs-volume-level{background:linear-gradient(90deg,#7c6cff,#b06cff)}
+ #libPv .video-js .vjs-slider{background:rgba(255,255,255,.22)}
+ #libPv .video-js .vjs-big-play-button{border:1px solid rgba(255,255,255,.45);border-radius:50%;width:2.5em;height:2.5em;line-height:2.35em;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(18,16,30,.72);backdrop-filter:blur(10px)}
+ #libPv .pvbar{display:flex;gap:9px;align-items:center;color:#ccc;font-size:13px;flex-wrap:wrap;justify-content:center;width:min(1100px,94vw)}
+ #libPv .pvbar button{font-size:13px;padding:9px 14px;border-radius:9px;border:1px solid rgba(255,255,255,.09);cursor:pointer;font-weight:650;transition:filter .15s,transform .15s}
+ #libPv .pvbar button:hover{filter:brightness(1.2);transform:translateY(-1px)}
+ #libPv .pvdel{background:#651d2b;color:#ffdce2}#libPv .pvnext{background:#211d35;color:#d9d1ff}
+ #libPv .pvclose{background:#252631;color:#ddd}
+ #libPv #pvInfo{margin-left:auto;color:#969bb2;font-size:12px}
+ #libPv .pv-status{font-size:11px;color:#9892b5;min-height:15px}
+ @media(max-width:640px){#libPv{padding:12px}#libPv .pv-player-wrap{width:96vw}#libPv #pvInfo{width:100%;margin:0;text-align:center}}
 </style>
 
 <section id="libFace">
@@ -439,7 +451,12 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <div style="position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.14)"><div id="pvSheetProg" style="height:100%;width:0;background:#8a5cf6;transition:width .08s linear"></div></div>
     <div id="pvSheetHint" style="position:absolute;top:8px;right:10px;font-size:11px;color:#cfc6e6;background:rgba(0,0,0,.5);padding:2px 8px;border-radius:6px;pointer-events:none">▦ storyboard · hover to scrub</div>
   </div>
-  <video id="pvVid" controls autoplay muted playsinline preload="auto" style="display:none"></video>
+  <div class="pv-player-wrap" id="pvPlayerWrap" style="display:none">
+    <video-js id="pvVid" class="video-js vjs-big-play-centered" controls playsinline preload="metadata" poster="">
+      <p class="vjs-no-js">JavaScript is required to play this video. Use the external player option below.</p>
+    </video-js>
+  </div>
+  <div class="pv-status" id="pvPlayerStatus" aria-live="polite"></div>
   <div id="pvFallback" style="display:none;color:#e6e0f5;text-align:center;max-width:92vw;padding:24px">
     <div style="font-size:15px;margin-bottom:12px">⚠ This clip didn't start streaming in time (the server was busy). Try again, or open it instantly in your video player:</div>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
@@ -1520,6 +1537,8 @@ function triPreview(i){
   const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
   clearTimeout(_tri.pvWatch);
   try{v.pause();}catch(e){} v.onerror=null; v.removeAttribute('src'); try{v.load();}catch(e){}
+  document.getElementById('pvPlayerWrap').style.display='none';
+  document.getElementById('pvPlayerStatus').textContent='';
   v.style.display='none'; fb.style.display='none';
   document.getElementById('pvOpenTab').href='/media/'+encodeURI(it.rel);
   document.getElementById('pvName').textContent=it.rel;
@@ -1537,40 +1556,72 @@ function _pvScrub(e){
 function _pvScrubEnd(){ if(_tri.pv>=0 && document.getElementById('pvSheet').style.display!=='none') _pvPlayFrames(); }
 
 // ── Full-video playback (opt-in) ──────────────────────────────────────────────
+let _pvVideoJsPlayer=null;
+function _pvGetPlayer(){
+  const el=document.getElementById('pvVid');
+  if(!el)return null;
+  if(_pvVideoJsPlayer&&!_pvVideoJsPlayer.isDisposed())return _pvVideoJsPlayer;
+  if(typeof window.videojs!=='function')return null; // CDN unavailable: native HTML5 fallback
+  try{
+    _pvVideoJsPlayer=window.videojs(el,{
+      controls:true,autoplay:false,preload:'metadata',fluid:false,responsive:true,
+      playbackRates:[0.5,0.75,1,1.25,1.5,1.75,2],
+      controlBar:{volumePanel:{inline:false},pictureInPictureToggle:true,playbackRateMenuButton:true},
+      userActions:{hotkeys:false}
+    });
+    _pvVideoJsPlayer.on('loadeddata',_pvPlayerReady);
+    _pvVideoJsPlayer.on('canplay',_pvPlayerReady);
+    _pvVideoJsPlayer.on('error',_pvPlayerError);
+    return _pvVideoJsPlayer;
+  }catch(e){return null;}
+}
+function _pvPlayerReady(){
+  clearTimeout(_tri.pvWatch);
+  const fb=document.getElementById('pvFallback'),wrap=document.getElementById('pvPlayerWrap');
+  if(!document.body.classList.contains('pv-open'))return;
+  fb.style.display='none';wrap.style.display='block';
+  const status=document.getElementById('pvPlayerStatus');if(status)status.textContent='Ready · MP4 · Playback speed available in player controls';
+}
+function _pvPlayerError(){
+  if(!document.body.classList.contains('pv-open'))return;
+  const p=_pvVideoJsPlayer,el=document.getElementById('pvVid');
+  const err=p&&p.error?p.error():el&&el.error;
+  if(err&&err.code===1)return;
+  clearTimeout(_tri.pvWatch);
+  const fb=document.getElementById('pvFallback'),wrap=document.getElementById('pvPlayerWrap');
+  if(wrap)wrap.style.display='none';if(fb)fb.style.display='block';
+  const status=document.getElementById('pvPlayerStatus');if(status)status.textContent='Playback could not start. Retry or open the file externally.';
+}
 function _pvVideo(i){
   const it=_tri.items[i];if(!it)return;
   _pvStopSheet();
   document.getElementById('pvSheet').style.display='none';
   const url='/media/'+encodeURI(it.rel);
-  const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
-  v.poster='/thumb/'+encodeURI(it.rel);
-  fb.style.display='none'; v.style.display='';
-  const canH264 = v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== '';
-  const MAX_RETRY = 3;
+  const fb=document.getElementById('pvFallback'),wrap=document.getElementById('pvPlayerWrap');
+  const status=document.getElementById('pvPlayerStatus');
+  fb.style.display='none';wrap.style.display='block';
+  if(status)status.textContent='Loading video…';
   const stale=()=>!document.body.classList.contains('pv-open')||_tri.pv!==i;
-  const showFb=()=>{clearTimeout(_tri.pvWatch);if(!stale()){try{v.pause();}catch(e){}v.style.display='none';fb.style.display='block';}};
-  const hideFb=()=>{clearTimeout(_tri.pvWatch);if(stale())return;fb.style.display='none';v.style.display='';};
+  const player=_pvGetPlayer();
   const load=(attempt)=>{
     if(stale())return;
     clearTimeout(_tri.pvWatch);
-    v.src=attempt>0 ? url+(url.includes('?')?'&':'?')+'r='+attempt : url;
-    v.load(); v.play().catch(()=>{});
-    _tri.pvWatch=setTimeout(()=>{
-      if(stale())return;
-      if(v.readyState===0){ if(attempt<MAX_RETRY) load(attempt+1); else showFb(); }
-    }, attempt===0?12000:8000);
+    const src=attempt>0?url+(url.includes('?')?'&':'?')+'r='+attempt:url;
+    const el=document.getElementById('pvVid');
+    el.setAttribute('poster','/thumb/'+encodeURI(it.rel));
+    if(player){
+      player.pause();player.src({src,type:'video/mp4'});player.load();
+      const play=player.play();if(play&&typeof play.catch==='function')play.catch(()=>{});
+      _tri.pvWatch=setTimeout(()=>{if(stale())return;if(player.readyState()===0){if(attempt<2)load(attempt+1);else _pvPlayerError();}},attempt===0?15000:9000);
+    }else{
+      // CDN/offline fallback: native playback still uses the existing Range-enabled endpoint.
+      el.controls=true;el.autoplay=false;el.playsInline=true;el.src=src;el.load();
+      el.onloadeddata=_pvPlayerReady;el.oncanplay=_pvPlayerReady;el.onerror=_pvPlayerError;
+      _tri.pvWatch=setTimeout(()=>{if(!stale()&&el.readyState===0){if(attempt<2)load(attempt+1);else _pvPlayerError();}},attempt===0?15000:9000);
+      const play=el.play();if(play&&typeof play.catch==='function')play.catch(()=>{});
+    }
   };
-  v.onerror=()=>{
-    if(stale())return;
-    const code=v.error?v.error.code:0;
-    if(code===1)return;
-    if(code===4 && !canH264){ showFb(); return; }
-    const next=(_tri.pvErr=(_tri.pvErr||0)+1);
-    if(next<=MAX_RETRY) setTimeout(()=>load(next),250); else showFb();
-  };
-  v.onloadeddata=hideFb; v.oncanplay=hideFb;
-  _tri.pvErr=0; clearTimeout(_tri.pvWatch);
-  if(!canH264){ v.src=url; showFb(); } else { load(0); }
+  load(0);
 }
 function pvPlayVideo(){ if(_tri.pv>=0)_pvVideo(_tri.pv); }
 function pvOpenPlayer(){
@@ -1606,7 +1657,7 @@ async function triLearnNow(){
   }catch(e){}
   setTimeout(triStatus,1800);
 }
-function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
+function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();clearTimeout(_tri.pvWatch);const wrap=document.getElementById('pvPlayerWrap');if(wrap)wrap.style.display='none';const status=document.getElementById('pvPlayerStatus');if(status)status.textContent='';if(_pvVideoJsPlayer&&!_pvVideoJsPlayer.isDisposed()){_pvVideoJsPlayer.pause();_pvVideoJsPlayer.reset();}else{const v=document.getElementById('pvVid');v.pause();v.removeAttribute('src');v.load();}const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
 async function pvNav(dir){
   let n=_tri.pv+dir;
   if(n>=_tri.items.length-2&&!_tri.done&&!_tri.busy){await triLoad(false);}
@@ -1636,6 +1687,8 @@ function pvDelete(){
 document.addEventListener('keydown',e=>{
   if(!document.body.classList.contains('pv-open'))return;
   if(e.key==='Escape')triClose();
+  else if(e.key===' ' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)){e.preventDefault();const p=_pvGetPlayer();if(p){p.paused()?p.play():p.pause();}else{const v=document.getElementById('pvVid');v.paused?v.play():v.pause();}}
+  else if(e.key==='f'||e.key==='F'){e.preventDefault();const p=_pvGetPlayer();if(p)p.requestFullscreen().catch(()=>{});else{const v=document.getElementById('pvVid');if(v.requestFullscreen)v.requestFullscreen();}}
   else if(e.key==='ArrowRight')pvNav(1);
   else if(e.key==='ArrowLeft')pvNav(-1);
   else if(e.key==='d'||e.key==='D'){e.preventDefault();pvDelete();}
