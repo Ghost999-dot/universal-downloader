@@ -9,6 +9,22 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Video previewer fixes
+- **Storyboards no longer eat gigabytes of RAM.** One preview of a long clip could use over 7 GB;
+  frames are now grabbed by small single-threaded ffmpeg processes and it stays around 200 MB.
+- **Flicking through clips no longer leaves previews stuck.** Only the newest storyboard is built;
+  abandoned ones stop, and "Play video" has its own limit so a storyboard can't block it.
+- **No more storyboards of only the first two seconds** when the app was busy.
+- **Broken files fail once** instead of being rebuilt over and over.
+- Clips with `#` or `'` in their name preview and play again.
+
+### Dashboard and build reliability
+- **The dashboard says when its status is stale.** A failed or hung status request now shows a
+  "Status may be outdated" pill instead of silently keeping old numbers, and requests no longer overlap.
+- **`Build EXE.bat` reports failures.** A failed icon step or PyInstaller run exits non-zero without
+  stopping the app; replacing the exe is retried, and the new build is kept if it still can't be.
+- **The automated GitHub rebuild bundles `waitress`**, matching the local build.
+
 ### Security
 - **Cross-site guard now covers every control endpoint.** `/api/jobs/cancel_all`,
   `/api/jobs/retry_failed`, `/api/jobs/<id>/retry` and `/api/folder` reject requests from other

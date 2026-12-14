@@ -211,3 +211,42 @@ def test_api_info_reports_engine_fields(srv):
         d = c.get("/api/info").get_json()
     for k in ("ytdlp_latest", "ytdlp_update_available", "ytdlp_pending_restart"):
         assert k in d
+
+
+# ── storyboard previewer: busy vs. broken, and bad files aren't rebuilt nonstop ──
+@pytest.fixture
+def clip(srv, tmp_path, monkeypatch):
+    p = tmp_path / "clip.mp4"
+    p.write_bytes(b"0" * 100_000)
+    monkeypatch.setattr(srv, "FFMPEG_EXE", p)          # only needs to exist
+    srv._sheet_failed.clear()
+    return p
+
+def test_failed_sheet_is_not_rebuilt(srv, clip, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(srv, "_build_sheet", lambda *a: calls.append(1) or "failed")
+    out = tmp_path / "a.jpg"
+    assert srv._gen_sheet(clip, out, 10.0, 5, 6, 426, 240) == "failed"
+    assert srv._gen_sheet(clip, out, 10.0, 5, 6, 426, 240) == "failed"
+    assert len(calls) == 1
+
+def test_superseded_sheet_reports_busy_and_can_be_retried(srv, clip, tmp_path, monkeypatch):
+    def newer_request_arrives(*args):
+        srv._sheet_latest[0] = "another.jpg"
+        wanted = args[-1]
+        return "ok" if wanted() else "busy"
+    monkeypatch.setattr(srv, "_build_sheet", newer_request_arrives)
+    out = tmp_path / "b.jpg"
+    assert srv._gen_sheet(clip, out, 10.0, 5, 6, 426, 240) == "busy"
+    assert out.name not in srv._sheet_failed and out.name not in srv._sheet_inflight
+    assert srv._sheet_semaphore.acquire(blocking=False)
+    srv._sheet_semaphore.release()
+
+def test_busy_builder_does_not_hide_duration(srv, clip, monkeypatch):
+    class Done: stderr = b"  Duration: 00:01:30.00, start: 0.0"
+    monkeypatch.setattr(srv.subprocess, "run", lambda *a, **k: Done())
+    assert srv._sheet_semaphore.acquire(blocking=False)
+    try:
+        assert srv._video_duration(clip, "x/clip.mp4", 1) == 90.0
+    finally:
+        srv._sheet_semaphore.release()

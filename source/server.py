@@ -3678,20 +3678,14 @@ _hls_inflight = set()
 _hls_lock     = threading.Lock()
 _SEG_RE       = re.compile(r"^seg_\d{5}\.ts$")
 
-# Shared across sheet AND hls generation: each is a real ffmpeg subprocess that occupies its
-# waitress request-thread for the whole remux (seconds to tens of seconds). Opening several
-# DIFFERENT uncached clips in quick succession (e.g. rapid-tagging through the library with
-# the 1/2/3 teach buttons, which auto-advance) used to let each one spawn its own job with no
-# cap — enough of those running at once could exhaust the 24-thread pool entirely, so even a
-# plain /api/info poll would hang (the "whole app goes black" bug). Capping concurrent jobs,
-# and failing FAST (short acquire timeout) instead of queuing for up to two minutes, keeps the
-# rest of the app responsive. Measured: raising this to 3 let several concurrent jobs share
-# the CPU, which made EACH one noticeably slower (a short clip's sheet took ~17s under 3-way
-# contention vs. a single large file's sheet taking ~14s totally alone) — net worse, since on
-# one machine throughput for this CPU-bound work is better with fewer jobs each running at
-# full speed than more jobs fighting each other for cores. 2 balances that against still
-# letting a second request start before the first fully finishes.
-_gen_semaphore = threading.BoundedSemaphore(2)
+# Separate limits so a storyboard being built can never block "Play video". The HLS remux is
+# a cheap stream copy; a storyboard decodes dozens of frames, so only one is built at a time.
+_hls_semaphore   = threading.BoundedSemaphore(2)
+_sheet_semaphore = threading.BoundedSemaphore(1)
+_sheet_latest    = [""]          # output name of the newest storyboard request (latest wins)
+_sheet_failed    = {}            # output name -> time it failed, so bad files aren't rebuilt nonstop
+SHEET_FAIL_TTL   = 600
+SHEET_WORKERS    = 4             # single-threaded ffmpeg processes per storyboard
 
 
 def _hls_key(rel: str, mtime) -> str:
@@ -3719,7 +3713,7 @@ def _ensure_hls(p: Path, outdir: Path):
                 return idx
             time.sleep(0.3)
         return idx if idx.exists() else None
-    got_slot = _gen_semaphore.acquire(timeout=8)   # cap concurrent heavy ffmpeg jobs (see above)
+    got_slot = _hls_semaphore.acquire(timeout=8)
     if not got_slot:
         with _hls_lock:
             _hls_inflight.discard(k)
@@ -3748,7 +3742,7 @@ def _ensure_hls(p: Path, outdir: Path):
     except Exception:
         return None
     finally:
-        _gen_semaphore.release()
+        _hls_semaphore.release()
         with _hls_lock:
             _hls_inflight.discard(k)
 
@@ -3846,21 +3840,15 @@ def _gen_thumb(p: Path, out: Path) -> bool:
 
 
 def _video_duration(p: Path, rel: str = "", mtime=None) -> float:
-    """Clip length in seconds, parsed from ffmpeg's banner (no ffprobe dependency).
-       Cached by (rel, mtime) and gated by _gen_semaphore: this used to run an UNCAPPED
-       ffmpeg subprocess on every single /sheet request — even a cache HIT for an already-
-       generated sheet — which could exhaust the waitress thread pool exactly like the bug
-       _gen_semaphore was added to fix for the sheet/HLS generation itself. Caching also means
-       a file we've already probed never spawns a second ffmpeg process for this at all."""
+    """Clip length in seconds from ffmpeg's banner (no ffprobe dependency); 0.0 if unknown.
+       Only reads the header, so it isn't gated by the storyboard limit: returning 0.0 merely
+       because the app was busy used to cache a storyboard of just the first two seconds."""
     key = (rel, int(mtime)) if rel and mtime else None
     if key:
         with _dur_cache_lock:
             cached = _dur_cache.get(key)
         if cached is not None:
             return cached
-    got_slot = _gen_semaphore.acquire(timeout=8)
-    if not got_slot:
-        return 0.0
     try:
         r = subprocess.run([str(FFMPEG_EXE), "-i", str(p)],
                            capture_output=True, timeout=12, creationflags=_BG_FLAGS)
@@ -3869,9 +3857,7 @@ def _video_duration(p: Path, rel: str = "", mtime=None) -> float:
         dur = (int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))) if m else 0.0
     except Exception:
         dur = 0.0
-    finally:
-        _gen_semaphore.release()
-    if key:
+    if key and dur > 0:
         with _dur_cache_lock:
             _dur_cache[key] = dur
             if len(_dur_cache) > 20000:           # simple unbounded-growth guard
@@ -3893,87 +3879,104 @@ def _pick_grid(dur: float):
 
 
 def _sheet_out(rel: str, mtime, cols: int, rows: int) -> Path:
-    key = hashlib.md5(f"sheet:{rel}:{int(mtime)}:{cols}x{rows}".encode("utf-8", "ignore")).hexdigest()
+    key = hashlib.md5(f"sheet2:{rel}:{int(mtime)}:{cols}x{rows}".encode("utf-8", "ignore")).hexdigest()
     return SHEET_DIR / (key + ".jpg")
 
 
-def _gen_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int, tile_h: int) -> bool:
-    """Storyboard sprite: cols×rows frames sampled evenly across the whole clip, tiled into
-       one JPEG. The previewer animates/scrubs this ONE image — no video streaming, no codec,
-       no connection starvation.
+def _grab_frame(p: Path, at: float, tile_w: int, tile_h: int, out: Path) -> None:
+    """One frame, one single-threaded ffmpeg. Giving a single ffmpeg one input per frame cost
+       2.5-7 GB of RAM per storyboard; this stays at a few hundred MB."""
+    try:
+        subprocess.run(
+            [str(FFMPEG_EXE), "-y", "-threads", "1", "-ss", f"{at:.3f}", "-i", str(p),
+             "-an", "-sn", "-frames:v", "1", "-vf",
+             f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=increase,crop={tile_w}:{tile_h}",
+             "-q:v", "3", str(out)],
+            capture_output=True, timeout=20, creationflags=_BG_FLAGS)
+    except Exception:
+        pass
 
-       Each frame is grabbed with its OWN fast keyframe seek (-ss before its -i) instead of
-       decoding the whole file: the old approach used an `fps=` filter that had to DECODE
-       THE ENTIRE CLIP just to sample a few dozen frames — minutes of CPU on an 87-minute
-       file. All the seeks run in a SINGLE ffmpeg process (one -ss/-i pair per frame, combined
-       via filter_complex concat+tile) so there's no per-frame process-spawn overhead either —
-       this makes generation roughly O(frame count), not O(clip duration)."""
+
+def _build_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int, tile_h: int,
+                 wanted) -> str:
+    """cols x rows frames sampled evenly across the clip, tiled into one JPEG.
+       Returns "ok", "failed", or "busy" if `wanted()` turned false part-way through."""
+    SHEET_DIR.mkdir(parents=True, exist_ok=True)
+    n = cols * rows
+    with tempfile.TemporaryDirectory(prefix="build_", dir=SHEET_DIR) as work:
+        frames = [Path(work) / f"f{i:03d}.jpg" for i in range(n)]
+        deadline = time.time() + 60
+
+        def grab(i):
+            if wanted() and time.time() < deadline:
+                _grab_frame(p, i * dur / n, tile_w, tile_h, frames[i])
+
+        with concurrent.futures.ThreadPoolExecutor(SHEET_WORKERS) as ex:
+            list(ex.map(grab, range(n)))
+        if not wanted():
+            return "busy"
+        good = [fr for fr in frames if fr.exists() and fr.stat().st_size > 0]
+        if len(good) < (n + 1) // 2:
+            return "failed"
+        last = good[0]                      # a seek past the last keyframe yields nothing:
+        for fr in frames:                   # repeat the neighbour so the grid stays complete
+            if fr.exists() and fr.stat().st_size > 0:
+                last = fr
+            else:
+                shutil.copyfile(last, fr)
+        tmp = Path(work) / "sheet.jpg"
+        subprocess.run([str(FFMPEG_EXE), "-y", "-i", str(Path(work).name + "/f%03d.jpg"),
+                        "-vf", f"tile={cols}x{rows}", "-frames:v", "1", "-update", "1",
+                        "-q:v", "5", str(tmp)],
+                       capture_output=True, timeout=30, cwd=str(SHEET_DIR), creationflags=_BG_FLAGS)
+        if not (tmp.exists() and tmp.stat().st_size > 0):
+            return "failed"
+        os.replace(tmp, out)
+    return "ok"
+
+
+def _gen_sheet(p: Path, out: Path, dur: float, cols: int, rows: int, tile_w: int, tile_h: int) -> str:
+    """Storyboard sprite for the previewer. Returns "ok", "busy" (ask again) or "failed".
+       Only the newest request is worth building: flicking through clips abandons the rest."""
+    k = out.name
+    _sheet_latest[0] = k
     if out.exists():
-        return True
-    if not FFMPEG_EXE.exists():
-        return False
+        return "ok"
+    if not FFMPEG_EXE.exists() or time.time() - _sheet_failed.get(k, 0) < SHEET_FAIL_TTL:
+        return "failed"
     try:
         if p.stat().st_size < 80_000:                  # too small to hold frames (likely mid-download)
-            return False
+            return "failed"
     except Exception:
-        return False
-    k = out.name
+        return "failed"
+    wanted = lambda: _sheet_latest[0] == k
     with _thumb_lock:
-        if k in _sheet_inflight:
-            busy = True
-        else:
-            _sheet_inflight.add(k); busy = False
-    if busy:                                            # another open is already making it — wait for it
-        for _ in range(200):                            # up to ~40s before giving up and letting the client retry
-            if out.exists():
-                return True
+        busy = k in _sheet_inflight
+        _sheet_inflight.add(k)
+    if busy:                                            # already being made: wait for it
+        for _ in range(100):
+            if out.exists() or not wanted():
+                break
             time.sleep(0.2)
-        return out.exists()
-    # Cap concurrent heavy ffmpeg jobs (shared with _ensure_hls — see _gen_semaphore above):
-    # opening several different uncached clips in a row (e.g. tagging through with Next) used
-    # to let each one spawn its own job with no limit, which could exhaust the whole waitress
-    # thread pool and hang the entire app, not just video playback. Fail fast instead of
-    # queuing for up to two minutes — the front end retries the sheet fetch on its own.
-    got_slot = _gen_semaphore.acquire(timeout=8)
-    if not got_slot:
-        with _thumb_lock:
-            _sheet_inflight.discard(k)
-        return False
+        return "ok" if out.exists() else "busy"
+    got_slot = False
     try:
-        SHEET_DIR.mkdir(parents=True, exist_ok=True)
-        n = cols * rows
-        d = dur if dur and dur > 0.5 else 2.0
-        step = d / n
-        cmd = [str(FFMPEG_EXE), "-y"]
-        for i in range(n):
-            cmd += ["-ss", f"{max(0.0, i * step):.3f}", "-i", str(p)]
-        parts = [
-            f"[{i}:v]trim=start_frame=0:end_frame=1,"
-            f"scale={tile_w}:{tile_h}:force_original_aspect_ratio=increase,"
-            f"crop={tile_w}:{tile_h},setpts=PTS-STARTPTS[v{i}]"
-            for i in range(n)
-        ]
-        parts.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0,tile={cols}x{rows}[out]")
-        tmp = out.with_suffix(".tmp.jpg")
-        cmd += ["-filter_complex", ";".join(parts), "-map", "[out]",
-                "-frames:v", "1", "-update", "1", "-q:v", "5", str(tmp)]
-        # Re-stamp right before the heavy part: a 64-seek remux can run past the warmer's
-        # 8s backoff window, and we don't want it waking up mid-generation and stealing CPU.
-        _media_active[0] = time.time()
-        # 30s is generous: the heaviest grid (8x8, 64 frames) on an 87-minute file measured
-        # ~14s running alone. A single file that stalls ffmpeg's seeking (observed on an
-        # otherwise-tiny 3MB clip — short files can make ffmpeg's -ss probing behave oddly)
-        # used to hold one of only 2 generation slots for up to 120s, making every other
-        # preview look "stuck" for that whole time. Kill it well before that and retry.
-        subprocess.run(cmd, capture_output=True, timeout=30, creationflags=_BG_FLAGS)
-        if tmp.exists() and tmp.stat().st_size > 0:
-            try: os.replace(tmp, out)
-            except Exception: pass
-        return out.exists()
+        give_up = time.time() + 8
+        while wanted() and not got_slot and time.time() < give_up:
+            got_slot = _sheet_semaphore.acquire(timeout=0.2)
+        if not got_slot:
+            return "busy"
+        _media_active[0] = time.time()                  # keep the thumb warmer off the CPU
+        result = _build_sheet(p, out, dur, cols, rows, tile_w, tile_h, wanted)
+        if result == "failed":
+            _sheet_failed[k] = time.time()
+        return result
     except Exception:
-        return False
+        _sheet_failed[k] = time.time()
+        return "failed"
     finally:
-        _gen_semaphore.release()
+        if got_slot:
+            _sheet_semaphore.release()
         with _thumb_lock:
             _sheet_inflight.discard(k)
 
@@ -4089,18 +4092,20 @@ def sheet(rel):
     try:
         mtime = p.stat().st_mtime
         dur = _video_duration(p, rel, mtime)
+        if dur <= 0:
+            return ("unreadable video", 422)
         cols, rows, tile_w, tile_h = _pick_grid(dur)
         out = _sheet_out(rel, mtime, cols, rows)
-        if not out.exists():
-            _gen_sheet(p, out, dur, cols, rows, tile_w, tile_h)
+        result = _gen_sheet(p, out, dur, cols, rows, tile_w, tile_h)
         if out.exists():
             resp = send_file(str(out), mimetype="image/jpeg")
             resp.headers["Cache-Control"] = "public, max-age=86400"
             resp.headers["X-Sheet-Grid"] = f"{cols}x{rows}"
             return resp
     except Exception:
-        pass
-    return ("not ready", 404)
+        return ("preview failed", 422)
+    # 503 = try again shortly; 422 = this file won't preview, so stop asking
+    return ("busy", 503) if result == "busy" else ("preview failed", 422)
 
 
 @app.route("/api/triage/status")

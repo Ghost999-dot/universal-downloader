@@ -497,6 +497,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
   </div>
   <div class="spacer"></div>
   <div class="env">
+    <span class="pill no" id="pillConnection" role="status" hidden style="display:none">Status may be outdated. Retrying…</span>
     <span class="pill" id="pillFfmpeg">ffmpeg …</span>
     <span class="pill" id="pillCookies">cookies …</span>
     <span class="pill" id="pillDisk" style="display:none" title="Free space on the download drive"></span>
@@ -931,9 +932,18 @@ function scheduleSlow(){ clearTimeout(_slowTimer); _slowTimer=setTimeout(()=>{ i
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ poll(); loadInfo(); loadLibrary(); scheduleJobs(); scheduleSlow(); } });
 poll(); scheduleJobs();
 
+let infoPending=false, infoAgain=false;
 async function loadInfo(){
+  if(infoPending){ infoAgain=true; return; }
+  infoPending=true;
+  const warning=document.getElementById("pillConnection");
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),10000);
   try{
-    const r=await fetch("/api/info"); if(!r.ok)return; const i=await r.json();
+    const r=await fetch("/api/info",{signal:controller.signal,cache:"no-store"});
+    if(!r.ok) throw new Error("Status unavailable");
+    const i=await r.json();
+    warning.hidden=true; warning.style.display="none";
     const f=document.getElementById("pillFfmpeg"), c=document.getElementById("pillCookies");
     f.textContent=i.ffmpeg?"ffmpeg ✓":"ffmpeg ✕"; f.className="pill "+(i.ffmpeg?"ok":"no");
     c.textContent=i.cookies?"cookies ✓":"cookies —"; c.className="pill "+(i.cookies?"ok":"");
@@ -975,7 +985,13 @@ async function loadInfo(){
     setFrozen(!!i.frozen, i.queued);
     setVerify(i.verify);
     setComplete(i.complete);
-  }catch{}
+  }catch{
+    warning.hidden=false; warning.style.display="";
+  }finally{
+    clearTimeout(timeout);
+    infoPending=false;
+    if(infoAgain){ infoAgain=false; void loadInfo(); }
+  }
 }
 loadInfo();
 
@@ -1432,7 +1448,7 @@ function triRender(items, append){
       `<div class="lvthumb" onclick="triPreviewByRel('${encodeURIComponent(it.rel)}')">
          <input type="checkbox" class="lvpick" ${_tri.sel.has(it.rel)?'checked':''}
                 onclick="event.stopPropagation();triToggleSel('${encodeURIComponent(it.rel)}',this)">
-         <img loading="lazy" src="/thumb/${encodeURI(it.rel)}" data-turl="/thumb/${encodeURI(it.rel)}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)">
+         <img loading="lazy" src="/thumb/${_encRel(it.rel)}" data-turl="/thumb/${_encRel(it.rel)}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)">
          <div class="lvbadges">${_badges(it)}</div>
          ${it.duration?`<div class="lvdur">${_fmtDur(it.duration)}</div>`:''}
        </div>
@@ -1552,6 +1568,12 @@ function _thumbRetry(img){
 // per-sheet (via fetch, not a bare <img src>, so the header is reachable) and size the
 // scrub math off it — SHEET_COLS/ROWS/N below are just the pre-first-load fallback.
 let SHEET_COLS=5, SHEET_ROWS=6, SHEET_N=30;
+// encodeURI leaves '#' (cuts the URL off) and "'" (breaks CSS url('…')) as they are.
+function _encRel(rel){ return rel.split('/').map(encodeURIComponent).join('/').replace(/'/g,'%27'); }
+function _pvAbortSheet(){
+  clearTimeout(_tri.sheetRetry);
+  if(_tri.sheetAbort){ _tri.sheetAbort.abort(); _tri.sheetAbort=null; }
+}
 function _pvStopSheet(){ if(_tri.sheetTimer){clearInterval(_tri.sheetTimer);_tri.sheetTimer=null;} }
 function _pvShowFrame(idx){
   const f=document.getElementById('pvSheetFrame'); if(!f)return;
@@ -1580,13 +1602,15 @@ function _pvLoadSheet(i,it,attempt){
   const stale=()=>!document.body.classList.contains('pv-open')||_tri.items[_tri.pv]!==it;
   sheet.style.display='block';
   // instant backdrop: the single cached poster, until the sprite arrives
-  frame.style.backgroundImage="url('/thumb/"+encodeURI(it.rel)+"')";
+  frame.style.backgroundImage="url('/thumb/"+_encRel(it.rel)+"')";
   frame.style.backgroundSize='cover'; frame.style.backgroundPosition='center';
   if(hint){ hint.textContent='▦ building storyboard…'; hint.classList.add('building'); }
   if(_tri.sheetObjUrl){ try{URL.revokeObjectURL(_tri.sheetObjUrl);}catch(e){} _tri.sheetObjUrl=null; }
-  const url='/sheet/'+encodeURI(it.rel)+(attempt>0?'?r='+attempt:'');
-  fetch(url).then(r=>{
-    if(!r.ok) throw new Error('not ready');
+  _pvAbortSheet();                       // never leave an earlier clip's request hanging
+  const ctl=_tri.sheetAbort=new AbortController();
+  const url='/sheet/'+_encRel(it.rel)+(attempt>0?'?r='+attempt:'');
+  fetch(url,{signal:ctl.signal}).then(r=>{
+    if(!r.ok){ const err=new Error('not ready'); err.status=r.status; throw err; }
     const grid=(r.headers.get('X-Sheet-Grid')||'5x6').split('x').map(n=>parseInt(n,10)||0);
     const cols=grid[0]||5, rows=grid[1]||6;
     return r.blob().then(blob=>({cols,rows,blob}));
@@ -1598,10 +1622,9 @@ function _pvLoadSheet(i,it,attempt){
     frame.style.backgroundSize=(SHEET_COLS*100)+'% '+(SHEET_ROWS*100)+'%';
     _tri.sheetIdx=0; _pvShowFrame(0); _pvPlayFrames();
     if(hint){ hint.textContent='▦ storyboard · hover to scrub'; hint.classList.remove('building'); }
-  }).catch(()=>{   // sheet not ready yet (still generating, or the generation slot was briefly
-                   // full from fast tagging elsewhere) — retry a few times, else keep the poster
-    if(stale())return;
-    if(attempt<8){ setTimeout(()=>_pvLoadSheet(i,it,attempt+1), 1000); }
+  }).catch(err=>{   // 503 = the builder is busy, ask again; anything else won't get better
+    if(stale()||ctl.signal.aborted)return;
+    if(err.status===503&&attempt<30){ _tri.sheetRetry=setTimeout(()=>_pvLoadSheet(i,it,attempt+1), 1000); }
     else if(hint){ hint.textContent='▦ preview unavailable — use ▶ Play video'; hint.classList.remove('building'); }
   });
 }
@@ -1621,12 +1644,13 @@ function triPreview(i){
   document.body.classList.add('pv-open');
   _pauseThumbs();
   _pvStopSheet();
+  _pvAbortSheet();
   _pvDestroyVs();
   const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
   clearTimeout(_tri.pvWatch);
   try{v.pause();}catch(e){} v.onerror=null; v.removeAttribute('src'); try{v.load();}catch(e){}
   v.style.display='none'; fb.style.display='none';
-  document.getElementById('pvOpenTab').href='/media/'+encodeURI(it.rel);
+  document.getElementById('pvOpenTab').href='/media/'+_encRel(it.rel);
   document.getElementById('pvName').textContent=it.rel;
   const d=it.dick||{};
   document.getElementById('pvInfo').textContent=it.tagged?(d.present?`dick ${Math.round((d.score||0)*100)}%`:'no dick'):'not checked';
@@ -1710,7 +1734,7 @@ function _pvVidstack(i){
   // its whole media cache before canplay fires and can simply never finish on big files. HLS
   // (ffmpeg -c copy — no re-encode, the library is already browser-safe H.264/AAC) only needs
   // ONE ~6s segment to start, so startup stops scaling with file size. Cached after first open.
-  const url='/hls/'+encodeURI(it.rel)+'.m3u8';
+  const url='/hls/'+_encRel(it.rel)+'.m3u8';
   const player=document.createElement('video-player');
   const skin=document.createElement('video-skin');
   skin.style.display='block'; skin.style.width='100%'; skin.style.height='100%';
@@ -1760,9 +1784,9 @@ function _pvVideoNative(i){
   _pvStopSheet();
   _pvDestroyVs();
   document.getElementById('pvSheet').style.display='none';
-  const url='/media/'+encodeURI(it.rel);
+  const url='/media/'+_encRel(it.rel);
   const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
-  v.poster='/thumb/'+encodeURI(it.rel);
+  v.poster='/thumb/'+_encRel(it.rel);
   fb.style.display='none'; v.style.display='';
   const canH264 = v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== '';
   const MAX_RETRY = 3;
@@ -1826,7 +1850,7 @@ async function triLearnNow(){
   }catch(e){}
   setTimeout(triStatus,1800);
 }
-function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();_pvDestroyVs();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
+function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();_pvAbortSheet();_pvDestroyVs();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
 async function pvNav(dir){
   let n=_tri.pv+dir;
   if(n>=_tri.items.length-2&&!_tri.done&&!_tri.busy){await triLoad(false);}
