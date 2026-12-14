@@ -3,32 +3,31 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#080a12">
+<meta name="theme-color" content="#100e18">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNiMDZiZmYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjNmQyOGQ5Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPgogIDwhLS0gb3JiaXQgcmluZzogdGhlICJ1bml2ZXJzYWwiIG5vZCAtLT4KICA8Y2lyY2xlIGN4PSIzMiIgY3k9IjI5IiByPSIxNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utb3BhY2l0eT0iMC4yMCIgc3Ryb2tlLXdpZHRoPSIzIi8+CiAgPCEtLSBkb3dubG9hZCBhcnJvdyAtLT4KICA8cGF0aCBkPSJNMzIgMTQgVjMzIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgPHBhdGggZD0iTTIyIDI1IGwxMCAxMCBsMTAgLTEwIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPCEtLSB0cmF5IC8gaW5ib3ggLS0+CiAgPHBhdGggZD0iTTE3IDQxIHY0IGE1IDUgMCAwIDAgNSA1IGgyMCBhNSA1IDAgMCAwIDUgLTUgdi00IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+Cjwvc3ZnPgo=">
 <title>Universal Downloader</title>
 <style>
 /* ════════════════════════════════════════════════════════════════════════════
-   Universal Downloader — "Aurora" theme (ani.pm-inspired)
-   Cool blue-tinted dark · indigo→violet accent · glassy rounded surfaces.
+   Universal Downloader — "Studio" theme (from studio-preview.html)
+   Flat plum-black surfaces · one lavender accent with dark ink on top of it.
    Single source of truth below; every component reads from these tokens.
    ════════════════════════════════════════════════════════════════════════════ */
 :root{
-  --bg:#080a12;
-  /* unslop-ignore: indigo-violet is the deliberate brand accent (app has always been
-     purple; ani.pm reference is indigo). Glass is used selectively — topbar + toasts
-     only — not on every surface, so panels below are SOLID by choice. */
-  --surface:#11131c;                   /* solid panel (deliberate, not glass) */
-  --surface-2:#161a26;                 /* raised panel (hover / headers) */
-  --inset:#0a0c15;                     /* recessed fields */
-  --border:rgba(255,255,255,.07);
-  --border-hi:rgba(255,255,255,.14);
-  --text:#e7e9f3; --dim:#969bb2; --faint:#5b6178; --ghost:#363c52;
-  --accent:#7c6cff; --accent-2:#b06cff; --accent-ink:#c7c0ff;
-  --grad:linear-gradient(135deg,#7c6cff 0%,#b06cff 100%);
-  --accent-soft:rgba(124,108,255,.15);
-  --accent-glow:0 6px 22px rgba(124,108,255,.38);
+  --bg:#100e18;
+  --surface:#1c1829;                   /* panel */
+  --surface-2:#231e33;                 /* raised panel (hover / headers) */
+  --inset:#120f1c;                     /* recessed fields */
+  --bar:#171420;                       /* top bars */
+  --border:#332c43;
+  --border-hi:#4a4062;
+  --text:#f6f3ff; --dim:#b3a9c6; --faint:#7f7596; --ghost:#5d5476;
+  --accent:#bc9aff; --accent-2:#ac83ff; --accent-ink:#d9bbff;
+  --on-accent:#180e29;
+  --grad:linear-gradient(#bc9aff,#bc9aff);
+  --accent-soft:rgba(188,154,255,.14);
+  --accent-glow:none;
   --danger:#ff5d6c;
-  --r:14px; --r-sm:9px; --r-pill:999px;
+  --r:16px; --r-sm:10px; --r-pill:999px;
   --shadow:0 12px 34px rgba(0,0,0,.42);
   --blur:saturate(150%) blur(14px);
 }
@@ -47,33 +46,26 @@ body {
   -webkit-font-smoothing: antialiased;
   position: relative;
 }
-/* cinematic aurora glow fixed behind all content */
-body::before{
-  content:""; position:fixed; inset:0; z-index:-1; pointer-events:none;
-  background:
-    radial-gradient(58% 46% at 82% -6%, rgba(124,108,255,.22), transparent 68%),
-    radial-gradient(44% 40% at 10% 2%, rgba(176,108,255,.15), transparent 70%),
-    radial-gradient(70% 60% at 50% 118%, rgba(70,84,190,.12), transparent 72%);
-}
-
 /* ── Top bar ── glassy, sticky ─────────────────────────────────────────────── */
 .topbar {
   position: sticky; top: 0; z-index: 40;
-  background: rgba(10,12,20,.62);
-  -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+  background: var(--bar);
   border-bottom: 1px solid var(--border);
-  padding: 0 22px;
-  height: 58px;
+  padding: 8px 22px;
+  min-height: 58px;
   display: flex;
+  flex-wrap: wrap;                     /* pills and actions drop to a second row instead of overflowing */
   align-items: center;
-  gap: 14px;
+  gap: 8px 14px;
   flex-shrink: 0;
 }
+.env, .topbar-actions { flex-wrap: wrap; }
+.faceswitch .face { white-space: nowrap; }
 .logo { display:flex; align-items:center; gap:10px; font-size:16.5px; font-weight:700; color:#fff; letter-spacing:-.3px; }
 .logo-arrow {
   width: 30px; height: 30px; background: var(--grad); border-radius: 9px;
   display: flex; align-items: center; justify-content: center;
-  font-size: 15px; color: #fff; flex-shrink: 0;
+  font-weight: 800; color: var(--on-accent); flex-shrink: 0;
   box-shadow: var(--accent-glow);
 }
 .logo-sub { font-size: 10.5px; color: var(--ghost); font-weight: 500; margin-left: 3px; margin-top: 2px;
@@ -82,7 +74,7 @@ body::before{
 .env { display:flex; gap:6px; align-items:center; margin-right:4px; }
 .pill { font-size:10.5px; padding:4px 10px; border-radius:var(--r-pill); border:1px solid var(--border);
         color:var(--faint); white-space:nowrap; background:rgba(255,255,255,.02); }
-.pill.ok { color:var(--accent-ink); border-color:var(--accent-line,rgba(124,108,255,.4)); background:var(--accent-soft); }
+.pill.ok { color:var(--accent-ink); border-color:var(--accent-line,rgba(188,154,255,.4)); background:var(--accent-soft); }
 .pill.no { color:#d59a5a; border-color:rgba(213,154,90,.28); background:rgba(213,154,90,.08); }
 a.pill { text-decoration:none; cursor:pointer; }
 a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:var(--accent-soft); }
@@ -97,11 +89,11 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 .btn:hover { background:rgba(255,255,255,.08); color:var(--text); border-color:var(--border-hi); }
 .btn:active { background:rgba(255,255,255,.05); }
 .btn-green {
-  background:var(--grad); border:none; color:#fff; font-weight:600;
+  background:var(--grad); border:none; color:var(--on-accent); font-weight:700;
   font-size:14px; padding:0 26px; height:42px; border-radius:var(--r-pill);
   box-shadow:var(--accent-glow);
 }
-.btn-green:hover { filter:brightness(1.08); box-shadow:0 8px 26px rgba(124,108,255,.5); }
+.btn-green:hover { filter:brightness(1.08); box-shadow:0 8px 26px rgba(188,154,255,.5); }
 .btn-green:active { filter:brightness(.96); }
 .btn-ghost { height:42px; padding:0 18px; border-radius:var(--r-pill); }
 .btn-danger { color:#ff8a8a; border-color:rgba(255,90,90,.35); }
@@ -130,7 +122,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 .pv-name { font-size:13px; color:#ccced9; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .pv-dur { font-size:11px; color:var(--faint); font-family:'Consolas',monospace; }
 .pv-dl { background:rgba(255,255,255,.04); border:1px solid var(--border); border-radius:var(--r-sm); color:var(--dim); padding:6px 10px; cursor:pointer; font-size:12px; flex-shrink:0; transition:all .14s; }
-.pv-dl:hover { background:var(--grad); color:#fff; border-color:transparent; box-shadow:var(--accent-glow); }
+.pv-dl:hover { background:var(--grad); color:var(--on-accent); border-color:transparent; box-shadow:var(--accent-glow); }
 .pv-empty { padding:22px; text-align:center; color:var(--faint); font-size:13px; }
 /* loading skeleton — shimmer placeholder rows while a preview is being read */
 .pv-skel { display:flex; align-items:center; gap:11px; padding:8px 9px; }
@@ -196,12 +188,12 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 .lib-name { font-size:13px; color:var(--text); max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .lib-frac { font-size:11.5px; color:var(--accent-ink); font-family:'Consolas',monospace; }
 .lib-frac.dim { color:var(--faint); }
-.lib-count { font-size:12.5px; font-weight:700; color:var(--accent-ink); background:var(--accent-soft); border:1px solid rgba(124,108,255,.28); border-radius:var(--r-pill); padding:2px 10px; min-width:28px; text-align:center; }
+.lib-count { font-size:12.5px; font-weight:700; color:var(--accent-ink); background:var(--accent-soft); border:1px solid rgba(188,154,255,.28); border-radius:var(--r-pill); padding:2px 10px; min-width:28px; text-align:center; }
 .lib-empty { color:var(--faint); font-size:13px; padding:4px 2px; }
 
 .overall { margin: 0 0 15px; }
 .ov-bar { height:6px; background:rgba(255,255,255,.06); border-radius:var(--r-pill); overflow:hidden; }
-.ov-fill { height:100%; width:0%; background:var(--grad); border-radius:var(--r-pill); transition:width .4s ease; box-shadow:0 0 12px rgba(124,108,255,.5); }
+.ov-fill { height:100%; width:0%; background:var(--grad); border-radius:var(--r-pill); transition:width .4s ease; box-shadow:0 0 12px rgba(188,154,255,.5); }
 .ov-text { margin-top:9px; font-size:12.5px; color:var(--dim); display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .ov-text b { color:var(--accent-ink); font-weight:700; font-size:14px; }
 .ov-text .sep { color:var(--ghost); }
@@ -219,7 +211,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 /* State encoded on the whole frame, not a left rail: the ACTIVE download gets a soft
    accent ring+glow so it reads at a glance; errors get a quiet danger border; queued
    and finished stay neutral (their status pill already carries the state). */
-.card.s-downloading { border-color:rgba(124,108,255,.55); box-shadow:0 0 0 1px rgba(124,108,255,.22), 0 10px 26px -14px var(--accent); }
+.card.s-downloading { border-color:rgba(188,154,255,.55); box-shadow:0 0 0 1px rgba(188,154,255,.22), 0 10px 26px -14px var(--accent); }
 .card.s-error       { border-color:rgba(255,93,108,.42); }
 
 /* Thumbnail / badge */
@@ -243,7 +235,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 .card-url { font-size:11px; color:var(--ghost); font-family:'Consolas',monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-bottom:7px; }
 .card-headrow { display:flex; align-items:baseline; gap:16px; margin-bottom:3px; position:relative; }
 .card-headrow .card-title { margin-bottom:0; flex:1 1 auto; min-width:0; }
-.card-count-mid { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); font:700 12.5px 'Consolas',monospace; color:var(--accent-ink); background:rgba(124,108,255,.16); border:1px solid rgba(124,108,255,.28); padding:2px 12px; border-radius:99px; white-space:nowrap; pointer-events:none; }
+.card-count-mid { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); font:700 12.5px 'Consolas',monospace; color:var(--accent-ink); background:rgba(188,154,255,.16); border:1px solid rgba(188,154,255,.28); padding:2px 12px; border-radius:99px; white-space:nowrap; pointer-events:none; }
 .card-dest { font-size:11px; color:var(--accent-ink); font-family:'Consolas',monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 0 auto; max-width:52%; margin:0; display:flex; align-items:center; gap:5px; }
 .card-meta { display:flex; align-items:center; gap:9px; flex-wrap:wrap; font-size:12px; }
 .card-err { color:var(--danger); font-size:11.5px; margin-top:6px; word-break:break-word; }
@@ -260,7 +252,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 .card-fname{color:var(--accent-ink);font-family:'Consolas',monospace;font-size:11px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
 .prog-wrap{height:4px;background:rgba(255,255,255,.06);border-radius:var(--r-pill);overflow:hidden;margin:7px 0 5px;}
-.prog-bar{height:100%;background:var(--grad);border-radius:var(--r-pill);transition:width .4s ease;box-shadow:0 0 10px rgba(124,108,255,.5);}
+.prog-bar{height:100%;background:var(--grad);border-radius:var(--r-pill);transition:width .4s ease;box-shadow:0 0 10px rgba(188,154,255,.5);}
 .prog-bar.pulse{width:35%!important;animation:sweep 1.6s ease-in-out infinite;}
 @keyframes sweep{0%{transform:translateX(-200%);}100%{transform:translateX(400%);}}
 
@@ -276,7 +268,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 
 ::-webkit-scrollbar{width:8px;height:8px;} ::-webkit-scrollbar-track{background:transparent;}
 ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.10);border-radius:var(--r-pill);border:2px solid transparent;background-clip:padding-box;}
-::-webkit-scrollbar-thumb:hover{background:rgba(124,108,255,.45);background-clip:padding-box;}
+::-webkit-scrollbar-thumb:hover{background:rgba(188,154,255,.45);background-clip:padding-box;}
 
 /* ── Accessibility & micro-interactions ───────────────────────────────────── */
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
@@ -287,7 +279,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 .card.enter { animation:cardIn .24s cubic-bezier(.2,.7,.3,1) both; }
 
 /* ── Toasts ───────────────────────────────────────────────────────────────── */
-.toasts { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); z-index:50;
+.toasts { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); z-index:80;
           display:flex; flex-direction:column; gap:8px; align-items:center; pointer-events:none; }
 .toast { background:rgba(18,20,32,.86); -webkit-backdrop-filter:var(--blur); backdrop-filter:var(--blur);
          border:1px solid var(--border-hi); border-left:3px solid var(--accent); color:var(--text);
@@ -312,7 +304,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
               overflow:hidden; text-overflow:ellipsis; }
 .scan-note { font-size:12px; color:var(--dim); margin-top:2px; }
 .scan-count { flex:none; font-size:13px; font-weight:700; color:var(--accent);
-              background:var(--accent-soft,rgba(124,108,255,.12)); border-radius:var(--r-pill); padding:4px 12px; }
+              background:var(--accent-soft,rgba(188,154,255,.12)); border-radius:var(--r-pill); padding:4px 12px; }
 
 /* ── Blocklist manager ────────────────────────────────────────────────────── */
 .bl-overlay { position:fixed; inset:0; z-index:60; background:rgba(4,5,10,.66);
@@ -348,25 +340,42 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
 
 <style>
  .faceswitch{display:flex;gap:6px;margin-left:16px}
- .faceswitch .face{background:#14101f;color:#b9b3d6;border:1px solid #2a2340;border-radius:9px;
-   padding:7px 13px;font-size:13px;font-weight:600;cursor:pointer}
- .faceswitch .face.on{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;border-color:transparent}
+ .faceswitch .face{background:#29233b;color:var(--dim);border:1px solid #403755;border-radius:10px;
+   padding:7px 13px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+ .faceswitch .face:hover{border-color:var(--accent-2);color:var(--text)}
+ .faceswitch .face.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
  #libFace{position:fixed;inset:0;background:var(--bg);z-index:60;display:none;flex-direction:column;overflow:hidden}
+ body.mode-lib{overflow:hidden}
  body.mode-lib #libFace{display:flex}
- #libFace .libtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;
-   border-bottom:1px solid #1c1730;background:#0c0a16}
- #libFace .libtop .ttl{font-size:16px;font-weight:700;color:var(--accent-ink);margin-right:4px}
- #libFace input,#libFace select{background:#14101f;color:#eee;border:1px solid #2a2340;border-radius:8px;
-   padding:7px 9px;font-size:13px}
- #libFace input#triQ{min-width:180px}
- #libFace .btn{background:#1b1630;color:#dcd6f5;border:1px solid #2a2340;border-radius:8px;padding:7px 12px;
+ #libFace .libtop{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px;
+   border-bottom:1px solid var(--border);background:var(--bar)}
+ #libFace .libtop .ttl{font-size:16px;font-weight:700;color:var(--text);margin-right:4px}
+ #libFace input,#libFace select{background:#29233b;color:var(--text);border:1px solid #403755;border-radius:10px;
+   padding:7px 9px;font-size:13px;font-family:inherit}
+ #libFace .btn{background:#29233b;color:var(--text);border:1px solid #403755;border-radius:10px;padding:7px 12px;
    font-size:13px;font-weight:600;cursor:pointer}
- #libFace .btn.go{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;border-color:transparent}
- #libFace .sum{font-size:12px;color:#8f88ab;margin-left:auto}
- #libGrid{flex:1;overflow:auto;padding:14px;display:grid;gap:12px;
+ #libFace .btn:hover{background:#42305f;border-color:var(--accent-2)}
+ #libFace .btn.go{background:var(--accent);color:var(--on-accent);border-color:transparent}
+ #libFace .sum{font-size:12px;color:var(--faint);margin-left:auto}
+
+ /* browse: one full-width grid. A clip open: player on the left, clips as a list beside it. */
+ .studio{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);
+   gap:18px;padding:14px 18px}
+ body.pv-open .studio{grid-template-columns:minmax(0,2.4fr) minmax(290px,1fr)}
+ .libside{display:flex;flex-direction:column;min-height:0;min-width:0;gap:10px}
+ body.pv-open .libside{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:12px}
+ .sidehead{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+ #libFace input#triQ{flex:1;min-width:180px;max-width:380px;background:var(--inset)}
+ body.pv-open #libFace input#triQ{flex:1 0 100%;max-width:none}
+ .sidehead nav{display:flex;gap:6px}
+ .sidehead nav button{background:#29233b;color:var(--dim);border:1px solid #403755;border-radius:10px;
+   padding:6px 12px;font-size:13px;cursor:pointer;font-family:inherit}
+ .sidehead nav button[aria-pressed=true]{background:#42305f;border-color:var(--accent-2);color:var(--text)}
+ #libGrid{flex:1;min-height:0;overflow:auto;display:grid;gap:12px;
    grid-template-columns:repeat(auto-fill,minmax(210px,1fr));align-content:start;grid-auto-rows:min-content}
- .vcard{background:#0f0c1a;border:1px solid #221c38;border-radius:10px;overflow:hidden;position:relative;
+ .vcard{background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden;position:relative;
    display:block;align-self:start}
+ .vcard:hover{border-color:var(--border-hi)}
  .vcard .lvthumb{position:relative;width:100%;height:158px;background:#000;cursor:pointer;overflow:hidden;display:block}
  .vcard .lvthumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
  .vcard .lvdur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.72);color:#fff;font-size:11px;
@@ -375,45 +384,66 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  .lvbdg{font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;color:#fff}
  .lvbdg.dick{background:#1f8a3b}.lvbdg.nodick{background:#444}.lvbdg.unk{background:#5a4a1f;color:#ffdf9c}
  .lvbdg.dildo{background:#b02a2a}
- .vcard .lvmeta{padding:8px 9px;display:flex;flex-direction:column;gap:3px}
- .vcard .lvnm{font-size:12px;color:#d7d2ea;line-height:1.25;max-height:2.6em;overflow:hidden}
- .vcard .lvsub{font-size:11px;color:#8f88ab;display:flex;justify-content:space-between}
+ .vcard .lvmeta{padding:8px 9px;display:flex;flex-direction:column;gap:3px;cursor:pointer;min-width:0}
+ .vcard .lvnm{font-size:12px;color:var(--text);line-height:1.25;max-height:2.6em;overflow:hidden;word-break:break-all}
+ .vcard .lvsub{font-size:11px;color:var(--faint);display:flex;justify-content:space-between;gap:8px}
+ .vcard .lvstar{color:var(--accent);display:none}
+ .vcard.saved .lvstar{display:inline}
  .vcard .lvacts{display:flex;gap:6px;padding:0 9px 9px}
- .vcard .lvacts button{flex:1;font-size:12px;padding:6px;border-radius:7px;border:0;cursor:pointer;font-weight:600}
- .vcard .lvpvbtn{background:#241d3c;color:#cfc7f0}.vcard .lvdel{background:#3a1620;color:#ff9db0}
+ .vcard .lvacts button{flex:1;font-size:12px;padding:6px;border-radius:8px;border:0;cursor:pointer;font-weight:600}
+ .vcard .lvpvbtn{background:#29233b;color:var(--accent-ink)}.vcard .lvdel{background:#3a1620;color:#ff9db0}
  .vcard.sel{outline:3px solid var(--accent-2);outline-offset:-2px}
- .vcard .lvpick{position:absolute;right:7px;top:7px;width:22px;height:22px;z-index:4;cursor:pointer;accent-color:var(--accent-2)}
- #triMore{grid-column:1/-1;text-align:center;padding:16px;color:#8f88ab}
- #libPv{position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:70;display:none;
-   flex-direction:column;align-items:center;justify-content:center;gap:10px;
-   --pv-accent:#f59e0b;--pv-accent-ink:#000}
+ .vcard .lvpick{position:absolute;right:7px;top:7px;width:22px;height:22px;z-index:4;cursor:pointer;accent-color:var(--accent)}
+ #triMore{grid-column:1/-1;text-align:center;padding:16px;color:var(--faint)}
+
+ body.pv-open #libGrid{display:flex;flex-direction:column;gap:4px}
+ body.pv-open .vcard{flex:none;align-self:stretch;display:grid;grid-template-columns:38% minmax(0,1fr) auto;
+   align-items:center;background:transparent;border-color:transparent;border-radius:12px;padding:5px}
+ body.pv-open .vcard:hover{background:var(--surface-2)}
+ body.pv-open .vcard.active{background:#42305f;border-color:var(--accent-2)}
+ body.pv-open .vcard .lvthumb{height:auto;aspect-ratio:16/9;border-radius:6px}
+ body.pv-open .vcard .lvbadges,body.pv-open .vcard .lvpvbtn,body.pv-open .vcard .lvdel span{display:none}
+ body.pv-open .vcard .lvacts{padding:0}
+ body.pv-open .vcard .lvpick{left:9px;top:9px;right:auto;width:16px;height:16px}
+
+ /* the player column */
+ #libPv{display:none;flex-direction:column;gap:12px;min-height:0;min-width:0;overflow:auto;
+   --pv-accent:var(--accent);--pv-accent-ink:var(--on-accent)}
  body.pv-open #libPv{display:flex}
- #libPv video{max-width:94vw;max-height:78vh;border-radius:10px;background:#000}
- #libPv .pvbar{display:flex;gap:8px;align-items:center;color:#ccc;font-size:13px;flex-wrap:wrap;justify-content:center}
- #libPv .pvbar button{font-size:13px;padding:8px 15px;border-radius:999px;border:1px solid rgba(255,255,255,.06);
-   cursor:pointer;font-weight:600;transition:filter .1s,transform .1s}
- #libPv .pvbar button:hover{filter:brightness(1.12)}
- #libPv .pvbar button:active{transform:scale(.97)}
- #libPv .pvdel{background:#2a1418;color:#ff8a93;border-color:rgba(255,100,110,.25)}
- #libPv .pvnext{background:#1b1b20;color:#d8d4e6}
- #libPv .pvnext.pvprimary{background:var(--pv-accent);color:var(--pv-accent-ink);border-color:transparent;font-weight:700}
- #libPv .pvclose{background:#1b1b20;color:#9a93a8}
- #libPv .pvname{max-width:90vw;color:#bbb;font-size:12px;text-align:center;word-break:break-all}
- #pvMeta{display:none;width:min(92vw,900px);justify-content:space-between;align-items:center;
-   font-size:12px;color:#cfc6e6;padding:0 2px}
- #pvMeta .pvtime{font-size:15px;font-weight:700;color:#f0ebff;font-variant-numeric:tabular-nums}
- #pvMeta .pvquality{color:#9a93b5}
- #pvMeta .pvquality b{color:var(--pv-accent)}
+ .pvscreen{width:min(100%,calc((100vh - 330px) * 16 / 9));min-width:min(100%,420px);aspect-ratio:16/9;margin:0 auto;
+   flex:none;position:relative;background:#000;border:1px solid var(--border);border-radius:18px;overflow:hidden}
+ .pvscreen > #pvSheet,.pvscreen > #pvVs{position:absolute;inset:0}
+ .pvscreen > video{position:absolute;inset:0;width:100%;height:100%;background:#000}
+ #pvFallback{position:absolute;inset:0;overflow:auto;align-content:center;color:var(--text);text-align:center;padding:24px}
+ #pvMeta{display:none;justify-content:space-between;align-items:center;font-size:12px;color:var(--dim);padding:0 2px}
+ #pvMeta .pvtime{font-size:15px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
+ #pvMeta .pvquality b{color:var(--accent)}
+ .pvhead{display:flex;align-items:flex-start;gap:14px}
+ .pvhead > div{min-width:0;flex:1}
+ .pvhead h2{font-size:19px;line-height:1.3;word-break:break-all;margin-bottom:4px}
+ .pvhead span{color:var(--dim);font-size:13px}
+ #libPv .pvbar{display:flex;gap:8px;align-items:center;color:var(--dim);font-size:13px;flex-wrap:wrap}
+ #libPv .pvbar button,#libPv #pvSaveBtn,#pvFallback button,#pvFallback a{font:600 13px inherit;font-family:inherit;
+   padding:9px 15px;border-radius:10px;border:1px solid #403755;background:#29233b;color:var(--text);cursor:pointer}
+ #libPv button:hover,#pvFallback a:hover{filter:brightness(1.15);border-color:var(--accent-2)}
+ #libPv .pvbar button.pvdel{background:#3a1620;color:#ff9db0;border-color:#5a2230}
+ #libPv .pvbar button.pvprimary,#pvFallback button.pvprimary{background:var(--accent);color:var(--on-accent);border-color:transparent}
+ #libPv #pvSaveBtn[aria-pressed=true]{background:#42305f;border-color:var(--accent-2)}
  #pvSheetHint.building::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;
-   background:var(--pv-accent);margin-right:6px;animation:pvpulse 1s ease-in-out infinite}
+   background:var(--accent);margin-right:6px;animation:pvpulse 1s ease-in-out infinite}
  @keyframes pvpulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1.15)}}
+ @media (max-width:850px){
+   body.pv-open .studio{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,62%) minmax(0,38%);padding:10px;gap:10px}
+   .pvscreen{width:min(100%,calc((62vh - 200px) * 16 / 9));min-width:min(100%,360px)}
+   body.pv-open .vcard{grid-template-columns:104px minmax(0,1fr) auto}
+   body.pv-open #libFace input#triQ{flex:1 1 160px}
+ }
 </style>
 
 <section id="libFace">
   <div class="libtop">
     <button class="btn" onclick="setFace('dl')" style="font-weight:700" title="Back to the downloader">⬅ Downloader</button>
     <span class="ttl">🔞 Library · Triage</span>
-    <input id="triQ" placeholder="search filename…" oninput="triDebounced()">
     <select id="triCreator" onchange="triLoad(true)"><option value="">All creators</option></select>
     <select id="triDick" onchange="triLoad(true)">
       <option value="any">Dick: any</option>
@@ -443,52 +473,66 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
             onclick="triDeleteCreator()">🗑 Delete whole folder</button>
     <span class="sum" id="triSum">…</span>
   </div>
-  <div id="libGrid"><div id="triMore">loading…</div></div>
-</section>
-
-<div id="libPv">
-  <div class="pvname" id="pvName"></div>
-  <div id="pvSheet" style="display:none;position:relative;width:min(92vw,900px);aspect-ratio:16/9;background:#0b0b0d;border-radius:12px;overflow:hidden;cursor:ew-resize" onmousemove="_pvScrub(event)" onmouseleave="_pvScrubEnd()">
-    <div id="pvSheetFrame" style="width:100%;height:100%;background-repeat:no-repeat;background-position:0 0;
-      background-color:#17171b;background-image:linear-gradient(135deg,#1b1b20,#121215)"></div>
-    <div style="position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.14)"><div id="pvSheetProg" style="height:100%;width:0;background:#f59e0b;transition:width .08s linear"></div></div>
-    <div id="pvSheetHint" style="position:absolute;top:8px;right:10px;font-size:11px;color:#f0ebff;background:rgba(0,0,0,.5);padding:2px 8px;border-radius:6px;pointer-events:none">▦ storyboard · hover to scrub</div>
-  </div>
-  <video id="pvVid" controls autoplay muted playsinline preload="auto" style="display:none"></video>
-  <div id="pvVs" style="display:none;width:min(92vw,900px);aspect-ratio:16/9;background:#0b0b0d;border-radius:12px;overflow:hidden;
-    --media-accent-color:#f59e0b;--media-accent-text-color:#000;--media-border-color:transparent;--media-border-radius:12px"></div>
-  <div id="pvMeta">
-    <span class="pvtime" id="pvMetaTime">0:00 / 0:00</span>
-    <span class="pvquality" id="pvMetaQuality"></span>
-  </div>
-  <div id="pvFallback" style="display:none;color:#e6e0f5;text-align:center;max-width:92vw;padding:24px">
-    <div style="font-size:15px;margin-bottom:12px">⚠ This clip didn't start streaming in time (the server was busy). Try again, or open it instantly in your video player:</div>
-    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-      <button class="pvnext pvprimary" onclick="pvRetry()">↻ Retry</button>
-      <button class="pvnext" onclick="pvOpenPlayer()">▶ Open in player</button>
-      <a id="pvOpenTab" class="pvnext" style="text-decoration:none" target="_blank" rel="noopener">↗ Open in browser tab</a>
+  <div class="studio">
+    <div id="libPv">
+      <div class="pvscreen">
+        <div id="pvSheet" style="display:none;cursor:pointer" title="Click to play" onclick="pvPlayVideo()" onmousemove="_pvScrub(event)" onmouseleave="_pvScrubEnd()">
+          <div id="pvSheetFrame" style="width:100%;height:100%;background-repeat:no-repeat;background-position:0 0;
+            background-color:#17131f;background-image:linear-gradient(135deg,#1c1829,#120f1c)"></div>
+          <div style="position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.14)"><div id="pvSheetProg" style="height:100%;width:0;background:#bc9aff;transition:width .08s linear"></div></div>
+          <div id="pvSheetHint" style="position:absolute;top:8px;right:10px;font-size:11px;color:#f6f3ff;background:rgba(0,0,0,.5);padding:2px 8px;border-radius:6px;pointer-events:none">▦ storyboard · hover to scrub</div>
+        </div>
+        <video id="pvVid" controls autoplay muted playsinline preload="auto" style="display:none"></video>
+        <div id="pvVs" style="display:none;--media-accent-color:#bc9aff;--media-accent-text-color:#180e29;--media-border-color:transparent;--media-border-radius:0px"></div>
+        <div id="pvFallback" style="display:none">
+          <div style="font-size:15px;margin-bottom:12px">⚠ This clip didn't start streaming in time (the server was busy). Try again, or open it instantly in your video player:</div>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+            <button class="pvnext pvprimary" onclick="pvRetry()">↻ Retry</button>
+            <button class="pvnext" onclick="pvOpenPlayer()">▶ Open in player</button>
+            <a id="pvOpenTab" class="pvnext" style="text-decoration:none" target="_blank" rel="noopener">↗ Open in browser tab</a>
+          </div>
+        </div>
+      </div>
+      <div id="pvMeta">
+        <span class="pvtime" id="pvMetaTime">0:00 / 0:00</span>
+        <span class="pvquality" id="pvMetaQuality"></span>
+      </div>
+      <div class="pvhead">
+        <div><h2 id="pvClipTitle"></h2><span id="pvClipSub"></span></div>
+        <button id="pvSaveBtn" onclick="pvToggleSave()" aria-pressed="false" title="Keep this clip in Saved (key S)">☆ Save</button>
+      </div>
+      <div class="pvbar">
+        <button class="pvnext pvprimary" id="pvPlayBtn" onclick="pvPlayVideo()" title="Play the full video (key V)">▶ Play video</button>
+        <button class="pvnext" onclick="pvNav(-1)">← Prev</button>
+        <button class="pvnext" onclick="pvNav(1)">Next →</button>
+        <button class="pvnext" onclick="pvOpenPlayer()" title="Open this clip in your default video player">⧉ Player app</button>
+        <button class="pvdel" onclick="pvDelete()">🗑 Delete (D)</button>
+        <button class="pvclose" onclick="triClose()">Close (Esc)</button>
+      </div>
+      <div class="pvbar" id="pvLabelBar">
+        <span style="font-size:12px">Teach the checker →</span>
+        <button class="pvnext" style="background:#1c3321;color:#7fd99a;border-color:rgba(100,220,140,.22)" onclick="pvLabel('real')" title="This is a real dick (key 1)">✓ Real dick (1)</button>
+        <button class="pvnext" style="background:#331c1f;color:#ff9aa6;border-color:rgba(255,110,120,.22)" onclick="pvLabel('dildo')" title="This is a dildo/toy (key 2)">🔸 Dildo (2)</button>
+        <button class="pvnext" onclick="pvLabel('none')" title="No dick here (key 3)">✗ No dick (3)</button>
+      </div>
     </div>
+    <aside class="libside">
+      <div class="sidehead">
+        <input id="triQ" type="search" placeholder="search filename…" aria-label="Search filename" oninput="triDebounced()">
+        <nav>
+          <button id="triAll" aria-pressed="true" onclick="triSetSaved(false)">All clips</button>
+          <button id="triSavedBtn" aria-pressed="false" onclick="triSetSaved(true)">★ Saved</button>
+        </nav>
+      </div>
+      <div id="libGrid"><div id="triMore">loading…</div></div>
+    </aside>
   </div>
-  <div class="pvbar" id="pvLabelBar">
-    <span style="color:#9a93b5;font-size:12px;align-self:center">Teach the checker →</span>
-    <button class="pvnext" style="background:#1c3321;color:#7fd99a;border-color:rgba(100,220,140,.22)" onclick="pvLabel('real')" title="This is a real dick (key 1)">✓ Real dick (1)</button>
-    <button class="pvnext" style="background:#331c1f;color:#ff9aa6;border-color:rgba(255,110,120,.22)" onclick="pvLabel('dildo')" title="This is a dildo/toy (key 2)">🔸 Dildo (2)</button>
-    <button class="pvnext" onclick="pvLabel('none')" title="No dick here (key 3)">✗ No dick (3)</button>
-  </div>
-  <div class="pvbar">
-    <button class="pvdel" onclick="pvDelete()">🗑 Delete (D)</button>
-    <button class="pvnext" onclick="pvNav(1)">Next →</button>
-    <button class="pvnext pvprimary" id="pvPlayBtn" onclick="pvPlayVideo()" title="Play the full video inline (key V)">▶ Play video</button>
-    <button class="pvnext" onclick="pvOpenPlayer()" title="Open this clip in your default video player">⧉ Player app</button>
-    <button class="pvclose" onclick="triClose()">Close (Esc)</button>
-    <span id="pvInfo"></span>
-  </div>
-</div>
+</section>
 
 <div class="topbar">
   <div class="logo">
-    <div class="logo-arrow">⬇</div>
-    Universal Downloader
+    <div class="logo-arrow">U</div>
+    UNI
     <span class="logo-sub" id="verTag">local</span>
   </div>
   <div class="faceswitch">
@@ -1341,6 +1385,7 @@ function setFace(m){
   document.getElementById('faceLib').classList.toggle('on',lib);
   document.getElementById('faceDl').classList.toggle('on',!lib);
   try{localStorage.setItem('ud_face',m);}catch(e){}
+  if(!lib&&document.body.classList.contains('pv-open'))triClose();
   if(lib){
     // Re-clicking the Library tab while it's already active used to call triStatus() again
     // on top of an already-running 4s self-rescheduling poll chain. triStatus's own
@@ -1364,7 +1409,14 @@ function _triFilterParams(){
   if(tg==='mine_no'){ p.set('reviewed','no'); p.set('tagged','any'); }   // hide clips I've taught
   else p.set('tagged',tg);
   p.set('sort',document.getElementById('triSort').value);
+  if(_tri.savedOnly)p.set('saved','yes');
   return p;
+}
+function triSetSaved(on){
+  _tri.savedOnly=on;
+  document.getElementById('triAll').setAttribute('aria-pressed',!on);
+  document.getElementById('triSavedBtn').setAttribute('aria-pressed',on);
+  triLoad(true);
 }
 function _triParams(){
   const p=_triFilterParams();
@@ -1389,8 +1441,9 @@ async function triRefreshSummary(){
   }catch(e){}
 }
 async function triLoad(reset){
-  if(_tri.busy)return;_tri.busy=true;
-  if(reset){_tri.off=0;_tri.done=false;_tri.items=[];
+  if(_tri.busy){ if(reset)_tri.again=true; return; }   // a filter changed mid-load: redo it after
+  _tri.busy=true;
+  if(reset){_tri.off=0;_tri.done=false;
     document.getElementById('libGrid').innerHTML='<div id="triMore">loading…</div>';}
   try{
     const r=await fetch('/api/library2?'+_triParams());
@@ -1400,11 +1453,20 @@ async function triLoad(reset){
     const cs=document.getElementById('triCreator');
     if(cs.options.length<=1 && j.creators){for(const c of j.creators){const o=document.createElement('option');o.value=c;o.textContent=c;cs.appendChild(o);}}
     _tri.total=j.total;
+    let cur=null;
+    if(reset){ cur=_tri.pv>=0?_tri.items[_tri.pv]:null; _tri.items=[]; }
     const start=_tri.items.length;
     _tri.items=_tri.items.concat(j.items);
+    if(cur){
+      const k=_tri.items.findIndex(x=>x.rel===cur.rel);
+      if(k>=0){ _tri.items[k]=Object.assign(cur,_tri.items[k]); _tri.pv=k; }
+      else triClose();                                  // filtered out of the list
+    }
     _tri.off=_tri.items.length;
     if(j.items.length<j.limit||_tri.items.length>=j.total)_tri.done=true;
     triRender(j.items, start>0);
+    if(reset&&!_tri.items.length&&!j.indexing)
+      document.getElementById('libGrid').innerHTML='<div id="triMore">'+(_tri.savedOnly?'Save a clip to see it here.':'No matching clips.')+'</div>';
     const s=j.summary||{};
     if(j.indexing){
       document.getElementById('triSum').textContent='⏳ Indexing library (one-time scan)… '+(s.videos||0)+' found';
@@ -1417,14 +1479,16 @@ async function triLoad(reset){
     }
     const _cr=document.getElementById('triCreator').value;
     const _db=document.getElementById('triDelCreatorBtn');
-    if(_cr&&!j.indexing){_db.style.display='';_db.textContent=`🗑 Delete whole "${_cr}" folder (${_tri.total})`;}
+    if(_cr&&!j.indexing){_db.style.display='';_db.textContent=`🗑 Delete whole "${_cr}" folder`;}
     else _db.style.display='none';
   }catch(e){
+    if(reset){ triClose(); _tri.items=[]; }
     document.getElementById('libGrid').innerHTML=
       '<div id="triMore">Library API not found — rebuild the app (server.py changed) to enable this face.</div>';
     _tri.done=true;
   }
   _tri.busy=false;
+  if(_tri.again){ _tri.again=false; triLoad(true); }
 }
 function _fmtDur(s){s=Math.round(s||0);if(!s)return'';const m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0');}
 function _fmtSz(b){if(!b)return'';const g=b/1073741824;if(g>=1)return g.toFixed(1)+'G';return Math.round(b/1048576)+'M';}
@@ -1443,28 +1507,43 @@ function triRender(items, append){
   if(!append)g.innerHTML='';
   const frag=document.createDocumentFragment();
   items.forEach((it)=>{
-    const el=document.createElement('div');el.className='vcard'+(_tri.sel.has(it.rel)?' sel':'');el.dataset.rel=it.rel;
+    const enc=encodeURIComponent(it.rel).replace(/'/g,'%27');   // ' would end the onclick string
+    const el=document.createElement('div');el.className='vcard'+(_tri.sel.has(it.rel)?' sel':'')+(it.saved?' saved':'');el.dataset.rel=it.rel;
     el.innerHTML=
-      `<div class="lvthumb" onclick="triPreviewByRel('${encodeURIComponent(it.rel)}')">
+      `<div class="lvthumb" onclick="triPreviewByRel('${enc}')">
          <input type="checkbox" class="lvpick" ${_tri.sel.has(it.rel)?'checked':''}
-                onclick="event.stopPropagation();triToggleSel('${encodeURIComponent(it.rel)}',this)">
+                onclick="event.stopPropagation();triToggleSel('${enc}',this)">
          <img loading="lazy" src="/thumb/${_encRel(it.rel)}" data-turl="/thumb/${_encRel(it.rel)}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)">
          <div class="lvbadges">${_badges(it)}</div>
          ${it.duration?`<div class="lvdur">${_fmtDur(it.duration)}</div>`:''}
        </div>
-       <div class="lvmeta">
+       <div class="lvmeta" onclick="triPreviewByRel('${enc}')">
          <div class="lvnm">${(it.rel.split('/').pop()||'')}</div>
-         <div class="lvsub"><span>${it.creator||''}</span><span>${_fmtSz(it.size)}</span></div>
+         <div class="lvsub"><span>${it.creator||''}</span><span><span class="lvstar">★ </span>${_fmtSz(it.size)}</span></div>
        </div>
        <div class="lvacts">
-         <button class="lvpvbtn" onclick="triPreviewByRel('${encodeURIComponent(it.rel)}')">▶ Preview</button>
-         <button class="lvdel" onclick="triDelete('${encodeURIComponent(it.rel)}',this)">🗑 Delete</button>
+         <button class="lvpvbtn" onclick="triPreviewByRel('${enc}')">▶ Preview</button>
+         <button class="lvdel" onclick="triDelete('${enc}',this)" title="Delete (to Recycle Bin)">🗑<span> Delete</span></button>
        </div>`;
     frag.appendChild(el);
   });
-  if(more&&!append)more.remove();
+  if(more)more.remove();
   g.appendChild(frag);
   if(!_tri.done){const m=document.createElement('div');m.id='triMore';m.textContent='scroll for more…';g.appendChild(m);}
+  _triMarkActive();
+}
+function _triMarkActive(){
+  document.querySelectorAll('#libGrid .vcard.active').forEach(c=>c.classList.remove('active'));
+  const it=_tri.pv>=0&&_tri.items[_tri.pv];if(!it)return;
+  const card=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(it.rel)}"]`);
+  if(card){card.classList.add('active');card.scrollIntoView({block:'nearest'});}
+}
+// The list is on screen beside the player now, so it can be edited while a clip is open.
+function _triReanchor(cur){
+  if(_tri.pv<0||!cur)return;
+  const k=_tri.items.indexOf(cur);
+  if(k>=0){_tri.pv=k;return;}
+  if(_tri.items.length)triPreview(Math.min(_tri.pv,_tri.items.length-1));else triClose();
 }
 document.getElementById('libGrid').addEventListener('scroll',function(){
   const g=this;
@@ -1478,7 +1557,9 @@ async function triDelete(relEnc,btn){
     if(j.deleted&&j.deleted.includes(rel)){
       const card=btn?btn.closest('.vcard'):document.querySelector(`.vcard[data-rel="${CSS.escape(rel)}"]`);
       if(card)card.remove();
+      const cur=_tri.items[_tri.pv];
       _tri.items=_tri.items.filter(x=>x.rel!==rel);
+      _triReanchor(cur);
       _tri.sel.delete(rel);_triSelUI();
       if(typeof toast==='function')toast('🗑 Sent to Recycle Bin');
     }
@@ -1507,15 +1588,17 @@ async function triDeleteSelected(){
   try{
     const r=await fetch('/api/triage/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rels})});
     const j=await r.json();const del=new Set(j.deleted||[]);
+    const cur=_tri.items[_tri.pv];
     _tri.items=_tri.items.filter(x=>!del.has(x.rel));
     del.forEach(rel=>{const c=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(rel)}"]`);if(c)c.remove();_tri.sel.delete(rel);});
+    _triReanchor(cur);
     _triSelUI();
     if(typeof toast==='function')toast('🗑 '+del.size+' sent to Recycle Bin');
   }catch(e){}
 }
 async function triDeleteCreator(){
   const cr=document.getElementById('triCreator').value;if(!cr)return;
-  if(!confirm(`Send the ENTIRE "${cr}" folder (${_tri.total} videos) to the Recycle Bin?\nThis clears it off your PC — recoverable from the Recycle Bin.`))return;
+  if(!confirm(`Send the ENTIRE "${cr}" folder (every video in it, not only the ones listed) to the Recycle Bin?\nThis clears it off your PC — recoverable from the Recycle Bin.`))return;
   try{
     const r=await fetch('/api/triage/delete_creator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({creator:cr})});
     const j=await r.json();
@@ -1642,7 +1725,7 @@ function triPreviewByRel(relEnc){
 function triPreview(i){
   const it=_tri.items[i];if(!it)return;_tri.pv=i;
   document.body.classList.add('pv-open');
-  _pauseThumbs();
+  _resumeThumbs();                     // the list is visible: let its posters load
   _pvStopSheet();
   _pvAbortSheet();
   _pvDestroyVs();
@@ -1651,10 +1734,30 @@ function triPreview(i){
   try{v.pause();}catch(e){} v.onerror=null; v.removeAttribute('src'); try{v.load();}catch(e){}
   v.style.display='none'; fb.style.display='none';
   document.getElementById('pvOpenTab').href='/media/'+_encRel(it.rel);
-  document.getElementById('pvName').textContent=it.rel;
+  document.getElementById('pvClipTitle').textContent=it.rel.split('/').pop();
   const d=it.dick||{};
-  document.getElementById('pvInfo').textContent=it.tagged?(d.present?`dick ${Math.round((d.score||0)*100)}%`:'no dick'):'not checked';
+  const checked=it.tagged?(d.present?`dick ${Math.round((d.score||0)*100)}%`:'no dick'):'not checked';
+  document.getElementById('pvClipSub').textContent=[it.creator,_fmtDur(it.duration),_fmtSz(it.size),checked].filter(Boolean).join(' · ');
+  _pvSaveUI(it);
+  _triMarkActive();
   _pvLoadSheet(i,it,0);               // storyboard by default
+}
+function _pvSaveUI(it){
+  const b=document.getElementById('pvSaveBtn');
+  b.textContent=it.saved?'★ Saved':'☆ Save';
+  b.setAttribute('aria-pressed',!!it.saved);
+}
+function pvToggleSave(){
+  const it=_tri.items[_tri.pv];if(!it)return;
+  const on=!it.saved;
+  fetch('/api/triage/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel:it.rel,saved:on})})
+    .then(r=>r.json()).then(j=>{
+      if(!j.ok){toast('⚠ '+(j.error||'not saved'),true);return;}
+      it.saved=on;
+      const card=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(it.rel)}"]`);
+      if(card)card.classList.toggle('saved',on);
+      if(_tri.items[_tri.pv]===it)_pvSaveUI(it);
+    }).catch(()=>toast('⚠ not saved (server busy?)',true));
 }
 function _pvScrub(e){
   const el=document.getElementById('pvSheet'); if(!el||el.style.display==='none')return;
@@ -1775,6 +1878,7 @@ function _pvVidstack(i){
 }
 function _pvVideo(i){
   const it=_tri.items[i]; if(!it) return;
+  _pauseThumbs();                      // free connections for the stream
   ensureVideoJs()
     .then(()=>{ if(_tri.items[_tri.pv]===it) _pvVidstack(i); })
     .catch(()=>{ if(_tri.items[_tri.pv]===it) _pvVideoNative(i); });
@@ -1850,7 +1954,7 @@ async function triLearnNow(){
   }catch(e){}
   setTimeout(triStatus,1800);
 }
-function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();_pvAbortSheet();_pvDestroyVs();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();}
+function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();_pvAbortSheet();_pvDestroyVs();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();_triMarkActive();}
 async function pvNav(dir){
   let n=_tri.pv+dir;
   if(n>=_tri.items.length-2&&!_tri.done&&!_tri.busy){await triLoad(false);}
@@ -1879,11 +1983,15 @@ function pvDelete(){
 }
 document.addEventListener('keydown',e=>{
   if(!document.body.classList.contains('pv-open'))return;
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  const t=e.composedPath()[0];
+  if(t&&t.matches&&t.matches('input:not([type=checkbox]),select,textarea,[contenteditable]'))return;
   if(e.key==='Escape')triClose();
   else if(e.key==='ArrowRight')pvNav(1);
   else if(e.key==='ArrowLeft')pvNav(-1);
   else if(e.key==='d'||e.key==='D'){e.preventDefault();pvDelete();}
   else if(e.key==='v'||e.key==='V'){e.preventDefault();pvPlayVideo();}
+  else if(e.key==='s'||e.key==='S'){e.preventDefault();pvToggleSave();}
   else if(e.key==='1'){e.preventDefault();pvLabel('real');}
   else if(e.key==='2'){e.preventDefault();pvLabel('dildo');}
   else if(e.key==='3'){e.preventDefault();pvLabel('none');}

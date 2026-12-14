@@ -48,6 +48,7 @@ ml/thumbs/
 ml/sheets/
 ml/hls/
 ml/user_labels.jsonl
+ml/saved.json
 ml/*.jsonl
 ml/tags_index.json
 ml/.venv/

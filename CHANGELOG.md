@@ -9,6 +9,17 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### "Studio" redesign (layout and palette from ChatGPT's preview)
+- New flat plum-black and lavender theme on both faces; header brand is now "UNI".
+- Library: opening a clip docks a large player on the left with the clip list beside it,
+  instead of a full-screen overlay. Closing it returns to the full grid.
+- New **Saved** clips: ☆ Save (key S) and an All clips / Saved filter, stored locally in
+  `ml/saved.json` (git-ignored). Deleting a clip or folder forgets it.
+- Player shortcuts no longer fire while typing in the search box or using a dropdown, and
+  leaving the Library closes the open clip.
+- Fixed clips with an apostrophe in the name not opening, selecting or deleting.
+- The top bar wraps on narrow windows instead of running off the edge.
+
 ### Video previewer fixes
 - **Storyboards no longer eat gigabytes of RAM.** One preview of a long clip could use over 7 GB;
   frames are now grabbed by small single-threaded ffmpeg processes and it stays around 200 MB.

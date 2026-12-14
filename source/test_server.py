@@ -250,3 +250,48 @@ def test_busy_builder_does_not_hide_duration(srv, clip, monkeypatch):
         assert srv._video_duration(clip, "x/clip.mp4", 1) == 90.0
     finally:
         srv._sheet_semaphore.release()
+
+
+# ── saved (starred) clips ──
+@pytest.fixture
+def saved_clip(srv):
+    p = srv.VIDEOS_ROOT / "someone" / "it's #1.mp4"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    srv._rebuild_lib()
+    srv.SAVED_F.unlink(missing_ok=True)
+    yield "someone/it's #1.mp4"
+    srv.SAVED_F.unlink(missing_ok=True)
+    p.unlink(missing_ok=True)
+    srv._rebuild_lib()
+
+
+def _save(srv, rel, on):
+    return srv.app.test_client().post(
+        "/api/triage/save", json={"rel": rel, "saved": on},
+        headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"})
+
+
+def test_saved_clip_is_flagged_and_filterable(srv, saved_clip, monkeypatch):
+    monkeypatch.setattr(srv, "_start_thumb_warmer", lambda: None)
+    client = srv.app.test_client()
+    assert client.get("/api/library2?saved=yes").get_json()["items"] == []
+    assert _save(srv, saved_clip, True).get_json() == {"ok": True, "saved": True}
+    rows = client.get("/api/library2?saved=yes").get_json()["items"]
+    assert [(r["rel"], r["saved"]) for r in rows] == [(saved_clip, True)]
+    _save(srv, saved_clip, False)
+    assert client.get("/api/library2?saved=yes").get_json()["items"] == []
+
+
+def test_save_needs_same_origin_and_a_real_file(srv, saved_clip):
+    res = srv.app.test_client().post("/api/triage/save", json={"rel": saved_clip, "saved": True})
+    assert res.status_code == 403
+    assert _save(srv, "../server.py", True).get_json()["ok"] is False
+    assert srv._load_saved() == set()
+
+
+def test_unreadable_saved_list_is_not_overwritten(srv, saved_clip):
+    srv.SAVED_F.parent.mkdir(parents=True, exist_ok=True)
+    srv.SAVED_F.write_text("{broken", encoding="utf-8")
+    assert _save(srv, saved_clip, True).get_json()["ok"] is False
+    assert srv.SAVED_F.read_text(encoding="utf-8") == "{broken"

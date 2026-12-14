@@ -3435,6 +3435,47 @@ def _drop_from_index(rels):
     _tags_cache.update(mtime=-1.0, items={})
 
 
+# Clips the user starred in the Library ("Saved"). A plain list of rel paths.
+SAVED_F     = ML_DIR_APP / "saved.json"
+_saved_lock = threading.Lock()
+
+
+def _load_saved() -> set:
+    """Missing file = nothing saved. A file that won't parse raises, so a bad read can
+       never be written back as an empty list."""
+    try:
+        return set(json.loads(SAVED_F.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return set()
+
+
+def _set_saved(rel: str, on: bool) -> bool:
+    with _saved_lock:
+        try:
+            saved = _load_saved()
+            if on:
+                saved.add(rel)
+            else:
+                saved.discard(rel)
+            SAVED_F.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_json(SAVED_F, sorted(saved))
+            return True
+        except Exception:
+            return False
+
+
+def _drop_saved(gone):
+    """Forget deleted clips. `gone` says whether a saved rel was deleted."""
+    with _saved_lock:
+        try:
+            saved = _load_saved()
+            keep = sorted(r for r in saved if not gone(r))
+            if len(keep) != len(saved):
+                _atomic_json(SAVED_F, keep)
+        except Exception:
+            pass
+
+
 def _apply_user_label(rel, p, label):
     """Reflect a user's real/dildo/none judgement in the badge immediately: update the
        sidecar AND the central index (what the UI reads). The training itself is done by
@@ -3588,11 +3629,18 @@ def api_library2():
     tagged = request.args.get("tagged") or "any"    # any|yes|no
     reviewed = request.args.get("reviewed") or "any"  # any|no  (no = hide clips I've taught)
     sort = request.args.get("sort") or "new"
+    saved_only = (request.args.get("saved") or "any") == "yes"
+    try:
+        saved = _load_saved()
+    except Exception:
+        saved = set()
     off = max(0, int(request.args.get("offset") or 0))
     lim = min(300, max(1, int(request.args.get("limit") or 120)))
     rows = []
     for it in items:
         rel = it["rel"]; tag = idx.get(rel)
+        if saved_only and rel not in saved:
+            continue
         if q and q not in rel.lower():
             continue
         if creator and it["creator"] != creator:
@@ -3618,6 +3666,7 @@ def api_library2():
             continue
         row = dict(it)
         row["tagged"] = istagged
+        row["saved"] = rel in saved
         if tag:
             row["dick"] = tag.get("dick", {}); row["dildo"] = tag.get("dildo", {})
             row["duration"] = tag.get("duration", 0); row["model"] = tag.get("model")
@@ -4145,6 +4194,21 @@ def api_triage_label():
     return jsonify(ok=True, label=label, your_labels=your_labels)
 
 
+@app.route("/api/triage/save", methods=["POST"])
+def api_triage_save():
+    """Star or unstar a clip."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    rel = data.get("rel") or ""
+    on = bool(data.get("saved"))
+    if on and not _safe_media(rel):
+        return jsonify(ok=False, error="file not found"), 200
+    if not _set_saved(rel, on):
+        return jsonify(ok=False, error="couldn't update saved.json"), 200
+    return jsonify(ok=True, saved=on)
+
+
 @app.route("/api/triage/learn", methods=["POST"])
 def api_triage_learn():
     """Force the learner to process pending labels and retrain the head now."""
@@ -4194,6 +4258,7 @@ def api_triage_delete():
     if done:
         _drop_from_index(done)
         gone = set(done)
+        _drop_saved(gone.__contains__)
         with _lib_lock:
             _lib["items"] = [it for it in _lib["items"] if it["rel"] not in gone]
     return jsonify(ok=True, deleted=done, failed=fail)
@@ -4228,6 +4293,7 @@ def api_triage_delete_creator():
         _lib["items"] = [it for it in _lib["items"] if it["creator"] != creator]
         removed = before - len(_lib["items"])
     pre = creator + "/"
+    _drop_saved(lambda r: r.startswith(pre))
     with _tags_index_lock:
         try:
             d2 = json.loads(TAGS_INDEX_F.read_text(encoding="utf-8"))
