@@ -3342,6 +3342,7 @@ def api_shutdown():
 ML_DIR_APP   = BASE / "ml"
 ML_PY        = ML_DIR_APP / ".venv" / "Scripts" / "python.exe"
 TAGS_INDEX_F = ML_DIR_APP / "tags_index.json"
+TAG_PROGRESS_F = ML_DIR_APP / "tag_progress.json"   # written by ml/tag_folder.py
 MODEL_F      = ML_DIR_APP / "model" / "dick_vs_dildo.joblib"
 THUMB_DIR    = ML_DIR_APP / "thumbs"
 SHEET_DIR    = ML_DIR_APP / "sheets"      # storyboard sprite sheets for the previewer
@@ -4075,13 +4076,36 @@ def sheet(rel):
     return ("busy", 503) if result == "busy" else ("preview failed", 422)
 
 
+_TAG_STALE = 15          # the tagger writes every second; this long without = it's gone
+_TAG_KEEP  = 600         # how long a finished pass stays on screen
+
+
+def _tag_state():
+    """(is a pass running, what it last reported). The report also covers a pass this
+    process didn't start, e.g. one still going after the app was restarted."""
+    own = bool(_tagproc["proc"] and _tagproc["proc"].poll() is None)
+    try:
+        p = json.loads(TAG_PROGRESS_F.read_text(encoding="utf-8"))
+        age = time.time() - p.get("updated", 0)
+        ended = p.get("phase") in ("done", "stopped")
+    except Exception:
+        return own, None
+    running = own or (not ended and age < _TAG_STALE)
+    if not running:
+        if age > _TAG_KEEP:
+            return False, None
+        if not ended:
+            p["phase"] = "stopped"
+    return running, p
+
+
 @app.route("/api/triage/status")
 def api_triage_status():
     idx = _load_tags_index()
-    running = bool(_tagproc["proc"] and _tagproc["proc"].poll() is None)
+    running, progress = _tag_state()
     learning = bool(_learnproc["proc"] and _learnproc["proc"].poll() is None)
     your_labels, trained = _learn_stats()
-    return jsonify(ml_ready=ML_PY.exists(), model=MODEL_F.exists(), tagging=running,
+    return jsonify(ml_ready=ML_PY.exists(), model=MODEL_F.exists(), tagging=running, progress=progress,
                    learning=learning, your_labels=your_labels, trained=trained,
                    tagged=len(idx),
                    dick=sum(1 for t in idx.values() if (t.get("dick") or {}).get("present")))
@@ -4144,9 +4168,13 @@ def api_triage_tag():
         return jsonify(error="forbidden"), 403
     if not ML_PY.exists():
         return jsonify(ok=False, error="ML tools not installed (ml/.venv missing)."), 200
-    if _tagproc["proc"] and _tagproc["proc"].poll() is None:
+    if _tag_state()[0]:
         return jsonify(ok=True, message="tagging already running")
     try:
+        # something to show before the tagger has started up
+        now = time.time()
+        _atomic_json(TAG_PROGRESS_F, {"phase": "looking", "total": 0, "done": 0, "flagged": 0,
+                                      "failed": 0, "recent": [], "started": now, "updated": now})
         _tagproc["proc"] = subprocess.Popen(
             [str(ML_PY), str(ML_DIR_APP / "tag_folder.py"), "--workers", "4", "--frames", "5"],
             creationflags=_BG_FLAGS)

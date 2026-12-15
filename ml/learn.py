@@ -34,8 +34,9 @@ import detect
 USER_LABELS = paths.ML_DIR / "user_labels.jsonl"
 LEARN_STATE = paths.DATASET_DIR / "learn_state.json"     # {rel: label} already materialised
 LOCK_FILE   = paths.DATASET_DIR / "learn.lock"
+UNTRAINED   = paths.DATASET_DIR / "untrained.json"       # crops added since the last retrain
 
-RETRAIN_EVERY = 10          # retrain after this many new crop rows (train.py still gates quality)
+RETRAIN_EVERY = 10          # retrain once this many new crops have added up (train.py still gates quality)
 FRAMES        = 8           # frames sampled per labelled video
 PER_VIDEO_CAP = 6           # max crops kept per video
 MIN_SCORE     = 0.25        # NudeNet score floor for a candidate crop
@@ -153,6 +154,7 @@ def process(force_train: bool = False) -> dict:
     rows = _read_csv_rows()
     before_n = len(rows)
     changed = 0
+    added = 0
     for rel, lab in pending.items():
         cls = _LABEL_TO_CLASS[lab]
         prefix = _rel_prefix(rel)
@@ -161,6 +163,7 @@ def process(force_train: bool = False) -> dict:
         crops = _extract_crops_for(rel, cls)
         for name in crops:
             rows.append({"crop": name, "label": cls})
+        added += len(crops)
         state[rel] = lab          # mark done even if 0 crops (don't retry forever)
         changed += 1
         if crops:
@@ -171,16 +174,21 @@ def process(force_train: bool = False) -> dict:
         paths.save_json(LEARN_STATE, state)
 
     new_rows = len(rows) - before_n
-    # retrain?
+    # retrain? The count is kept on disk: picks usually arrive one per run, and one
+    # clip never yields RETRAIN_EVERY crops by itself.
+    waiting = (paths.load_json(UNTRAINED, {}) or {}).get("crops", 0) + added
+    if added:
+        paths.save_json(UNTRAINED, {"crops": waiting})
     labels_present = {r["label"] for r in rows}
     trained = False
-    want_train = force_train or (new_rows >= RETRAIN_EVERY)
+    want_train = force_train or (waiting >= RETRAIN_EVERY)
     if want_train and len(labels_present) >= 2:
         try:
             import train
             print("retraining head ...", flush=True)
             train.main()
             trained = True
+            paths.save_json(UNTRAINED, {"crops": 0})
         except Exception as e:
             print("train failed:", e, flush=True)
 

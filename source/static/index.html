@@ -384,6 +384,21 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  .lvbdg{font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;color:#fff}
  .lvbdg.dick{background:#1f8a3b}.lvbdg.nodick{background:#444}.lvbdg.unk{background:#5a4a1f;color:#ffdf9c}
  .lvbdg.dildo{background:#b02a2a}
+ #tagPanel{margin:10px 18px 0;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:14px;
+   display:flex;flex-direction:column;gap:8px}
+ #tagPanel[hidden]{display:none}
+ .taghead{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--dim)}
+ .taghead b{color:var(--text);font-size:14px}
+ #libFace .taghead .btn{margin-left:auto;padding:3px 10px;font-size:12px}
+ .tagbar{height:8px;border-radius:5px;background:var(--inset);overflow:hidden}
+ .tagbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .6s}
+ #tagRecent{display:flex;gap:8px;overflow-x:auto}
+ .tagtile{flex:0 0 150px;min-width:0;font-size:11px;color:var(--faint)}
+ .tagtile .tagimg{position:relative;height:84px;border-radius:9px;overflow:hidden;background:#000}
+ .tagtile img{width:100%;height:100%;object-fit:cover;display:block}
+ .tagtile .lvbadges{position:absolute;left:4px;top:4px;display:flex;gap:4px;flex-wrap:wrap}
+ .tagtile .tagnm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
+ body.pv-open #tagRecent{display:none}
  .vcard .lvmeta{padding:8px 9px;display:flex;flex-direction:column;gap:3px;cursor:pointer;min-width:0}
  .vcard .lvnm{font-size:12px;color:var(--text);line-height:1.25;max-height:2.6em;overflow:hidden;word-break:break-all}
  .vcard .lvsub{font-size:11px;color:var(--faint);display:flex;justify-content:space-between;gap:8px}
@@ -489,6 +504,14 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <button class="btn" id="triDelCreatorBtn" style="display:none;background:#4a1020;color:#ff9db0;border-color:#6a1a2e"
             onclick="triDeleteCreator()">🗑 Delete whole folder</button>
     <span class="sum" id="triSum">…</span>
+  </div>
+  <div id="tagPanel" hidden>
+    <div class="taghead">
+      <b id="tagTitle" role="status"></b><span id="tagCount"></span>
+      <button class="btn" onclick="tagHide()">Hide</button>
+    </div>
+    <div class="tagbar" id="tagBar" role="progressbar" aria-label="Tagging progress" aria-valuemin="0" aria-valuemax="100"><i id="tagFill"></i></div>
+    <div id="tagRecent" aria-label="Videos just tagged"></div>
   </div>
   <div class="studio">
     <div id="libPv">
@@ -1982,7 +2005,60 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='2'){e.preventDefault();pvLabel('dildo');}
   else if(e.key==='3'){e.preventDefault();pvLabel('none');}
 });
+// ── Live view of a tagging pass ──
+const _tag={hidden:null, started:null, sumAt:0};
+function tagHide(){ _tag.hidden=_tag.started; document.getElementById('tagPanel').hidden=true; }
+function tagShow(p){
+  const box=document.getElementById('tagPanel');
+  _tag.started=p?p.started:null;
+  if(!p||p.started===_tag.hidden){box.hidden=true;return;}
+  box.hidden=false;
+  const n=v=>(v||0).toLocaleString();
+  const pct=p.phase==='done'?100:(p.total?Math.floor(100*p.done/p.total):0);
+  const title={looking:'Looking for videos that haven’t been checked…',
+               tagging:'Tagging your videos…',
+               finishing:'Updating the list…',
+               done:p.total?'Tagging finished':'Every video is already checked',
+               stopped:'Tagging stopped early. Press Tag now to carry on.'}[p.phase]||'';
+  const t=document.getElementById('tagTitle');
+  if(t.textContent!==title)t.textContent=title;       // don't re-announce every poll
+  document.getElementById('tagCount').textContent=p.total
+    ?`${n(p.done)} of ${n(p.total)} new videos (${pct}%) · ${n(p.flagged)} with a dick`+(p.failed?` · ${n(p.failed)} unreadable`:'')
+    :'';
+  document.getElementById('tagFill').style.width=pct+'%';
+  document.getElementById('tagBar').setAttribute('aria-valuenow',pct);
+  _tagTiles(p.recent||[]);
+}
+// Newest first. Tiles are kept between polls so their thumbnails don't flicker.
+function _tagTiles(recent){
+  const row=document.getElementById('tagRecent');
+  const have=new Map([...row.children].map(el=>[el.dataset.rel,el]));
+  recent.forEach((r,i)=>{
+    const it={rel:r.rel,tagged:true,dick:{present:r.dick,score:r.score},dildo:{present:r.dildo}};
+    let el=have.get(r.rel);
+    if(!el){
+      el=document.createElement('div');el.className='tagtile';el.dataset.rel=r.rel;
+      const url='/thumb/'+_encRel(r.rel);
+      el.innerHTML=`<div class="tagimg"><img alt="" data-turl="${url}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)"><div class="lvbadges">${_badges(it)}</div></div><div class="tagnm"></div>`;
+      el.querySelector('img').src=url;
+      el.querySelector('.tagnm').textContent=r.rel.split('/').pop();
+      el.title=r.rel;
+      _tagMarkCard(it);
+    }
+    have.delete(r.rel);
+    if(row.children[i]!==el)row.insertBefore(el,row.children[i]||null);
+  });
+  have.forEach(el=>el.remove());
+}
+// A clip already on screen swaps "not checked" for its verdict.
+function _tagMarkCard(it){
+  const row=_tri.items.find(x=>x.rel===it.rel);
+  if(row)Object.assign(row,{tagged:true,dick:it.dick,dildo:it.dildo});
+  const badges=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(it.rel)}"] .lvbadges`);
+  if(badges)badges.innerHTML=_badges(it);
+}
 async function triStartTag(){
+  _tag.hidden=null;
   const b=document.getElementById('triTagBtn');
   try{const r=await fetch('/api/triage/tag',{method:'POST'});const j=await r.json();
     if(typeof toast==='function')toast(j.ok?('⚙ '+(j.message||'tagging started')):('⚠ '+(j.error||'failed')));
@@ -1991,9 +2067,12 @@ async function triStartTag(){
 }
 async function triStatus(){
   if(!document.body.classList.contains('mode-lib'))return;
+  let tagging=false;
   try{
     const r=await fetch('/api/triage/status');const j=await r.json();
     const b=document.getElementById('triTagBtn');
+    tagShow(j.progress);
+    tagging=j.tagging;
     if(j.tagging){b.textContent='⚙ Tagging…';b.disabled=false;}
     else{b.textContent=j.model?'⚙ Tag now':'⚙ Tag now (presence only)';}
     const le=document.getElementById('triLearn');
@@ -2006,8 +2085,10 @@ async function triStatus(){
       le.textContent=s;
     }
   }catch(e){}
-  triRefreshSummary();
-  _tri.statusTimer=setTimeout(triStatus, 4000);
+  if(Date.now()-_tag.sumAt>3500){_tag.sumAt=Date.now();triRefreshSummary();}
+  // one poll chain only: a label tap calls this too, and used to start another each time
+  clearTimeout(_tri.statusTimer);
+  _tri.statusTimer=setTimeout(triStatus, tagging?2000:4000);
 }
 // restore last face
 (function(){let f='dl';try{f=localStorage.getItem('ud_face')||'dl';}catch(e){}if(f==='lib')setFace('lib');})();

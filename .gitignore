@@ -51,5 +51,6 @@ ml/user_labels.jsonl
 ml/saved.json
 ml/*.jsonl
 ml/tags_index.json
+ml/tag_progress.json
 ml/.venv/
 ml/ffmpeg.exe

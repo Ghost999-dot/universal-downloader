@@ -1,7 +1,8 @@
 """Batch-tag every video under a folder, in parallel, resumably.
 
-A file is considered done when its `<file>.tags.json` sidecar exists. Rebuilds
-the central index periodically so the Library face updates while it runs.
+A file is considered done when its `<file>.tags.json` sidecar exists. Adds to
+the central index as it goes so the Library face updates while it runs, and
+rebuilds it from every sidecar at the first batch and at the end.
 
   python tag_folder.py                       # tag all of downloads/videos
   python tag_folder.py --folder "<path>" --workers 4 --frames 5
@@ -10,10 +11,67 @@ the central index periodically so the Library face updates while it runs.
 from __future__ import annotations
 import argparse
 import os
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import paths
+
+PROGRESS_EVERY = 1.0        # seconds between progress writes
+RECENT_KEPT    = 12
+
+
+class Progress:
+    """What the pass is doing, written to tag_progress.json so the app can show it.
+    A timer thread does the writing: it doubles as a heartbeat, and keeps the numbers
+    moving while the main thread is busy rebuilding the index."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._state = {"phase": "looking", "total": 0, "done": 0, "flagged": 0,
+                       "failed": 0, "recent": [], "started": time.time()}
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+
+    def __enter__(self):
+        self._write()
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._stop.set()
+        self._thread.join()
+        self.set(phase="stopped" if exc_type else "done")
+        self._write()
+
+    def set(self, **values):
+        with self._lock:
+            self._state.update(values)
+
+    def add(self, result):
+        path_str, ok, present, score, toy = result
+        with self._lock:
+            s = self._state
+            s["done"] += 1
+            if not ok:
+                s["failed"] += 1
+                return
+            s["flagged"] += present
+            rel = os.path.relpath(path_str, paths.DOWNLOADS).replace("\\", "/")
+            s["recent"].insert(0, {"rel": rel, "dick": present, "score": score, "dildo": toy})
+            del s["recent"][RECENT_KEPT:]
+
+    def _beat(self):
+        while not self._stop.wait(PROGRESS_EVERY):
+            self._write()
+
+    def _write(self):
+        with self._lock:
+            state = dict(self._state, updated=time.time(), recent=list(self._state["recent"]))
+        try:
+            paths.save_json(paths.TAG_PROGRESS, state)
+        except OSError:                 # the app is reading it: the next beat will do
+            pass
 
 
 def _needs_tag(path) -> bool:
@@ -27,9 +85,10 @@ def _worker(path_str: str, frames: int):
     try:
         t = tagger.tag_file(path_str, frames=frames)
         d = t.get("dick", {})
-        return (path_str, True, bool(d.get("present")), float(d.get("score", 0)))
-    except Exception as e:
-        return (path_str, False, False, str(e))
+        toy = bool((t.get("dildo") or {}).get("present"))
+        return (path_str, True, bool(d.get("present")), float(d.get("score", 0)), toy)
+    except Exception:
+        return (path_str, False, False, 0.0, False)
 
 
 def _collect(folder):
@@ -41,25 +100,46 @@ def _collect(folder):
 
 
 def run_once(folder, workers, frames):
+    with Progress() as progress:
+        return _run(folder, workers, frames, progress)
+
+
+def _run(folder, workers, frames, progress):
     vids = _collect(folder)
+    progress.set(phase="tagging", total=len(vids))
     if not vids:
         return 0
     print(f"tagging {len(vids)} untagged videos with {workers} workers ...", flush=True)
     done = 0
     hits = 0
     t0 = time.time()
+    fresh = []          # tagged but not in the index yet
+    rebuilt = False
     with ProcessPoolExecutor(max_workers=workers) as ex:
         futs = [ex.submit(_worker, v, frames) for v in vids]
+        for fut in futs:
+            fut.add_done_callback(lambda f: progress.add(f.result()))
         for fut in as_completed(futs):
-            path_str, ok, present, score = fut.result()
+            path_str, ok, present, _score, _toy = fut.result()
             done += 1
+            if ok:
+                fresh.append(path_str)
             if ok and present:
                 hits += 1
             if done % 50 == 0:
                 rate = done / max(1e-6, time.time() - t0)
                 print(f"  {done}/{len(vids)} | dick-hits={hits} | {rate:.1f}/s", flush=True)
                 import build_index
-                build_index.build()
+                try:
+                    if rebuilt:
+                        build_index.update(fresh)
+                    else:
+                        build_index.build()
+                        rebuilt = True
+                    fresh.clear()
+                except OSError as e:      # the app has the index open: next batch
+                    print("index not updated yet:", e, flush=True)
+    progress.set(phase="finishing")
     import build_index
     o = build_index.build()
     print(f"pass complete: {done} tagged, {hits} flagged dick, index={o['count']}", flush=True)

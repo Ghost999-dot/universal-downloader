@@ -362,3 +362,56 @@ def test_opening_another_video_stops_the_old_storyboard(srv, tmp_path, monkeypat
     assert srv._sheet_latest[0] == "job"          # another window playing is none of our business
     client.get("/media/b.mp4?v=window1").close()
     assert srv._sheet_latest[0] == ""             # that window moved on: the build gives up
+
+
+# ── the live view of a tagging pass ──
+@pytest.fixture
+def tagging(srv, tmp_path, monkeypatch):
+    import json, time, types
+    progress = tmp_path / "tag_progress.json"
+    python = tmp_path / "python.exe"
+    python.write_bytes(b"")
+    monkeypatch.setattr(srv, "TAG_PROGRESS_F", progress, raising=False)
+    monkeypatch.setattr(srv, "ML_PY", python)
+    monkeypatch.setitem(srv._tagproc, "proc", None)
+    started = []
+    running = types.SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(srv.subprocess, "Popen", lambda *a, **k: started.append(a) or running)
+    client = srv.app.test_client()
+
+    def write(phase, age=0, done=7):
+        progress.write_text(json.dumps({"phase": phase, "total": 20, "done": done, "recent": [],
+                                        "started": 1, "updated": time.time() - age}), encoding="utf-8")
+
+    return types.SimpleNamespace(
+        write=write, started=started,
+        status=lambda: client.get("/api/triage/status").get_json(),
+        tag_now=lambda: client.post("/api/triage/tag",
+                                    headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"}).get_json())
+
+
+def test_a_pass_from_before_an_app_restart_still_shows(tagging):
+    tagging.write("tagging")
+    j = tagging.status()
+    assert j["tagging"] is True and j["progress"]["done"] == 7
+    assert tagging.tag_now()["message"] == "tagging already running"
+    assert tagging.started == []
+
+
+def test_a_pass_that_died_is_reported_as_stopped(tagging):
+    tagging.write("tagging", age=60)
+    j = tagging.status()
+    assert j["tagging"] is False and j["progress"]["phase"] == "stopped"
+
+
+def test_old_results_are_not_shown_forever(tagging):
+    tagging.write("done", age=3600)
+    assert tagging.status()["progress"] is None
+
+
+def test_tag_now_shows_progress_straight_away(tagging):
+    tagging.write("done", age=30)              # left over from an earlier pass
+    assert tagging.tag_now()["ok"] is True
+    j = tagging.status()
+    assert j["tagging"] is True and j["progress"]["phase"] == "looking"
+    assert len(tagging.started) == 1

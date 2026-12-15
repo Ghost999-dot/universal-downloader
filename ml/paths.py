@@ -29,6 +29,7 @@ METRICS_FILE= MODEL_DIR / "metrics.json"
 # Where tags are written for each downloaded media file: a sidecar next to the
 # file (<file>.tags.json) plus one central index for fast UI lookups.
 TAGS_INDEX  = ML_DIR / "tags_index.json"
+TAG_PROGRESS = ML_DIR / "tag_progress.json"     # what the running pass is doing, for the app
 
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts", ".flv"}
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}

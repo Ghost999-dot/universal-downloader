@@ -9,6 +9,16 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Tagging shows its work
+- **Tag now** opens a live panel: how many new videos are done, how many were flagged, and the
+  last 12 tagged with their thumbnails and verdicts. It also picks up a pass that was still
+  running when the app restarted.
+- Automatic retraining now adds up your picks across runs. Before, one pick could never give
+  enough new images to start it.
+- A tagging pass no longer rereads every tag file after each 50 clips: it adds the new ones to
+  the list, and does a full rebuild only at the first batch and at the end.
+- Labelling clips no longer starts an extra status poll each time.
+
 ### Switching clips is quick again on large libraries
 - The dashboard's per-profile counts took minutes to work out on a 95,000-file library and were
   asked for again every 5 seconds, so the requests piled up and videos waited behind them.
