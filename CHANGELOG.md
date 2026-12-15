@@ -9,6 +9,24 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Switching clips is quick again on large libraries
+- The dashboard's per-profile counts took minutes to work out on a 95,000-file library and were
+  asked for again every 5 seconds, so the requests piled up and videos waited behind them.
+  They now take one fast, shared scan, and the page doesn't ask for them while the Library is open.
+- Storyboards stay out of the way: a new one starts once the video is playing, and moving to
+  another video stops the last one's build.
+
+### New video player
+- The previewer now uses the open-source **Video.js 8.24** with its own skin: opening a clip starts
+  it muted, with 10-second skips, speed, picture-in-picture and fullscreen. Space/K play and pause,
+  F is fullscreen.
+- **Thumbnails over the seek bar**, cut from the clip's storyboard. The storyboard itself is now the
+  ▦ Storyboard view (key V) instead of the first thing shown.
+- Videos play straight from the original file, so the HLS conversion step and its routes are gone.
+  Copies it already made in `ml/hls` are no longer used.
+- Deleting the clip that is playing releases the file first, and the server retries a locked delete.
+- "Studio" notes below that mention "Play video" now apply to the player itself.
+
 ### "Studio" redesign (layout and palette from ChatGPT's preview)
 - New flat plum-black and lavender theme on both faces; header brand is now "UNI".
 - Library: opening a clip docks a large player on the left with the clip list beside it,

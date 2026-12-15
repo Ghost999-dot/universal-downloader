@@ -412,12 +412,29 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  body.pv-open #libPv{display:flex}
  .pvscreen{width:min(100%,calc((100vh - 330px) * 16 / 9));min-width:min(100%,420px);aspect-ratio:16/9;margin:0 auto;
    flex:none;position:relative;background:#000;border:1px solid var(--border);border-radius:18px;overflow:hidden}
- .pvscreen > #pvSheet,.pvscreen > #pvVs{position:absolute;inset:0}
+ .pvscreen > #pvSheet,.pvscreen > #pvPlayer{position:absolute;inset:0}
  .pvscreen > video{position:absolute;inset:0;width:100%;height:100%;background:#000}
  #pvFallback{position:absolute;inset:0;overflow:auto;align-content:center;color:var(--text);text-align:center;padding:24px}
- #pvMeta{display:none;justify-content:space-between;align-items:center;font-size:12px;color:var(--dim);padding:0 2px}
- #pvMeta .pvtime{font-size:15px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
- #pvMeta .pvquality b{color:var(--accent)}
+ #libPv .video-js.vjs-uni{width:100%;height:100%;background:#000;color:#fff;font-family:inherit}
+ #libPv .vjs-uni .vjs-big-play-button{top:50%;left:50%;width:72px;height:72px;margin:-36px 0 0 -36px;line-height:68px;
+   border:2px solid var(--accent);border-radius:50%;background:rgba(16,14,24,.65)}
+ #libPv .vjs-uni:hover .vjs-big-play-button{background:var(--accent);color:var(--on-accent)}
+ #libPv .vjs-uni .vjs-control-bar{height:3.8em;background:linear-gradient(transparent,rgba(12,10,20,.94) 55%)}
+ #libPv .vjs-uni .vjs-progress-control{position:absolute;left:0;right:0;bottom:100%;width:auto;height:1.4em}
+ #libPv .vjs-uni .vjs-progress-holder{margin:0 12px;height:4px}
+ #libPv .vjs-uni .vjs-progress-control:hover .vjs-progress-holder{height:7px;font-size:inherit}
+ #libPv .vjs-uni .vjs-play-progress,#libPv .vjs-uni .vjs-volume-level{background:var(--accent)}
+ #libPv .vjs-uni .vjs-play-progress:before{top:-.35em}
+ #libPv .vjs-uni .vjs-load-progress,#libPv .vjs-uni .vjs-load-progress div{background:rgba(255,255,255,.22)}
+ #libPv .vjs-uni .vjs-current-time,#libPv .vjs-uni .vjs-duration,#libPv .vjs-uni .vjs-time-divider{
+   display:block;min-width:0;padding:0 .2em;line-height:3.8em}
+ #libPv .vjs-uni .vjs-custom-control-spacer{display:block;flex:1}
+ #libPv .vjs-uni .vjs-control-bar button{border:0;background:none;padding:0;border-radius:0}
+ #libPv .vjs-uni .vjs-playback-rate .vjs-playback-rate-value{line-height:2.53em}
+ #libPv .vjs-uni .vjs-menu-button-popup .vjs-menu .vjs-menu-content{background:var(--surface);border:1px solid var(--border)}
+ #libPv .vjs-uni .vjs-menu li.vjs-selected{background:var(--accent);color:var(--on-accent)}
+ .pvthumb{display:none;position:absolute;bottom:3em;width:176px;aspect-ratio:16/9;background:#000;
+   border:2px solid #fff;border-radius:8px;pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.6);z-index:5}
  .pvhead{display:flex;align-items:flex-start;gap:14px}
  .pvhead > div{min-width:0;flex:1}
  .pvhead h2{font-size:19px;line-height:1.3;word-break:break-all;margin-bottom:4px}
@@ -476,16 +493,16 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
   <div class="studio">
     <div id="libPv">
       <div class="pvscreen">
-        <div id="pvSheet" style="display:none;cursor:pointer" title="Click to play" onclick="pvPlayVideo()" onmousemove="_pvScrub(event)" onmouseleave="_pvScrubEnd()">
+        <div id="pvSheet" style="display:none;cursor:pointer" title="Click to go back to the video" onclick="pvToggleSheet()" onmousemove="_pvScrub(event)" onmouseleave="_pvScrubEnd()">
           <div id="pvSheetFrame" style="width:100%;height:100%;background-repeat:no-repeat;background-position:0 0;
             background-color:#17131f;background-image:linear-gradient(135deg,#1c1829,#120f1c)"></div>
           <div style="position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.14)"><div id="pvSheetProg" style="height:100%;width:0;background:#bc9aff;transition:width .08s linear"></div></div>
           <div id="pvSheetHint" style="position:absolute;top:8px;right:10px;font-size:11px;color:#f6f3ff;background:rgba(0,0,0,.5);padding:2px 8px;border-radius:6px;pointer-events:none">▦ storyboard · hover to scrub</div>
         </div>
         <video id="pvVid" controls autoplay muted playsinline preload="auto" style="display:none"></video>
-        <div id="pvVs" style="display:none;--media-accent-color:#bc9aff;--media-accent-text-color:#180e29;--media-border-color:transparent;--media-border-radius:0px"></div>
+        <div id="pvPlayer" style="display:none"></div>
         <div id="pvFallback" style="display:none">
-          <div style="font-size:15px;margin-bottom:12px">⚠ This clip didn't start streaming in time (the server was busy). Try again, or open it instantly in your video player:</div>
+          <div style="font-size:15px;margin-bottom:12px">⚠ This clip won't play in the browser. Try again, or open it in your video player:</div>
           <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
             <button class="pvnext pvprimary" onclick="pvRetry()">↻ Retry</button>
             <button class="pvnext" onclick="pvOpenPlayer()">▶ Open in player</button>
@@ -493,16 +510,12 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
           </div>
         </div>
       </div>
-      <div id="pvMeta">
-        <span class="pvtime" id="pvMetaTime">0:00 / 0:00</span>
-        <span class="pvquality" id="pvMetaQuality"></span>
-      </div>
       <div class="pvhead">
         <div><h2 id="pvClipTitle"></h2><span id="pvClipSub"></span></div>
         <button id="pvSaveBtn" onclick="pvToggleSave()" aria-pressed="false" title="Keep this clip in Saved (key S)">☆ Save</button>
       </div>
       <div class="pvbar">
-        <button class="pvnext pvprimary" id="pvPlayBtn" onclick="pvPlayVideo()" title="Play the full video (key V)">▶ Play video</button>
+        <button class="pvnext pvprimary" id="pvSheetBtn" onclick="pvToggleSheet()" title="See frames from the whole clip (key V)">▦ Storyboard</button>
         <button class="pvnext" onclick="pvNav(-1)">← Prev</button>
         <button class="pvnext" onclick="pvNav(1)">Next →</button>
         <button class="pvnext" onclick="pvOpenPlayer()" title="Open this clip in your default video player">⧉ Player app</button>
@@ -970,7 +983,11 @@ async function poll(){try{const r=await fetch("/api/jobs");if(r.ok)renderJobs(aw
 // stop (15s) when the tab is hidden. setTimeout-after-await prevents request
 // pile-up if the server is briefly slow. Cuts background load dramatically.
 let _jobsTimer=null, _slowTimer=null;
-function jobsDelay(){ return document.hidden ? 15000 : (renderJobs._active ? 1000 : 4000); }
+function jobsDelay(){
+  if(document.hidden) return 15000;
+  if(document.body.classList.contains('mode-lib')) return 10000;   // the job list isn't on screen
+  return renderJobs._active ? 1000 : 4000;
+}
 function scheduleJobs(){ clearTimeout(_jobsTimer); _jobsTimer=setTimeout(async()=>{ await poll(); scheduleJobs(); }, jobsDelay()); }
 function scheduleSlow(){ clearTimeout(_slowTimer); _slowTimer=setTimeout(()=>{ if(!document.hidden){ loadInfo(); loadLibrary(); } scheduleSlow(); }, document.hidden?20000:5000); }
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ poll(); loadInfo(); loadLibrary(); scheduleJobs(); scheduleSlow(); } });
@@ -1330,7 +1347,12 @@ applyLibCollapsed(localStorage.getItem("libCollapsed")==="1");
 
 // ── Library: how many videos each profile has ──────────────────────────────
 let _libItems=[];
+// The browser opens only ~6 connections to the app, and video playback needs one of them:
+// never stack these requests, and skip them while the dashboard isn't on screen.
+let _libLoading=false;
 async function loadLibrary(){
+  if(_libLoading||document.body.classList.contains('mode-lib')) return;
+  _libLoading=true;
   try{
     const r=await fetch("/api/library"); if(!r.ok) return;
     _libItems=await r.json();
@@ -1349,6 +1371,7 @@ async function loadLibrary(){
       </div>`;
     }).join("");
   }catch{}
+  finally{ _libLoading=false; }
 }
 async function openProfile(i){
   const it=_libItems[i];
@@ -1386,6 +1409,7 @@ function setFace(m){
   document.getElementById('faceDl').classList.toggle('on',!lib);
   try{localStorage.setItem('ud_face',m);}catch(e){}
   if(!lib&&document.body.classList.contains('pv-open'))triClose();
+  if(!lib){ poll(); loadLibrary(); scheduleJobs(); }      // back on the dashboard: catch up now
   if(lib){
     // Re-clicking the Library tab while it's already active used to call triStatus() again
     // on top of an already-running 4s self-rescheduling poll chain. triStatus's own
@@ -1551,6 +1575,7 @@ document.getElementById('libGrid').addEventListener('scroll',function(){
 });
 async function triDelete(relEnc,btn){
   const rel=decodeURIComponent(relEnc);
+  if((_tri.items[_tri.pv]||{}).rel===rel)_pvRelease();
   try{
     const r=await fetch('/api/triage/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel})});
     const j=await r.json();
@@ -1585,6 +1610,7 @@ function triClearSel(){
 async function triDeleteSelected(){
   const rels=[..._tri.sel];if(!rels.length)return;
   if(!confirm('Send '+rels.length+' file(s) to the Recycle Bin?'))return;
+  if(rels.includes((_tri.items[_tri.pv]||{}).rel))_pvRelease();
   try{
     const r=await fetch('/api/triage/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rels})});
     const j=await r.json();const del=new Set(j.deleted||[]);
@@ -1599,6 +1625,7 @@ async function triDeleteSelected(){
 async function triDeleteCreator(){
   const cr=document.getElementById('triCreator').value;if(!cr)return;
   if(!confirm(`Send the ENTIRE "${cr}" folder (every video in it, not only the ones listed) to the Recycle Bin?\nThis clears it off your PC — recoverable from the Recycle Bin.`))return;
+  if((_tri.items[_tri.pv]||{}).creator===cr)_pvRelease();
   try{
     const r=await fetch('/api/triage/delete_creator',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({creator:cr})});
     const j=await r.json();
@@ -1610,18 +1637,6 @@ async function triDeleteCreator(){
       triLoad(true);
     }else{ if(typeof toast==='function')toast('⚠ '+(j.error||'failed')); else alert(j.error||'failed'); }
   }catch(e){}
-}
-// Free the browser's ~6 connections-per-host for the video: a grid full of still-loading
-// thumbnails can otherwise starve the /media request so it never even starts (readyState 0).
-function _pauseThumbs(){
-  document.querySelectorAll('#libGrid .vcard img').forEach(im=>{
-    if(!im.complete){const s=im.getAttribute('src');if(s){im.dataset.psrc=s;im.removeAttribute('src');}}
-  });
-}
-function _resumeThumbs(){
-  document.querySelectorAll('#libGrid .vcard img[data-psrc]').forEach(im=>{
-    im.setAttribute('src',im.dataset.psrc);im.removeAttribute('data-psrc');
-  });
 }
 // /thumb returns 404 for a not-yet-generated poster (it won't block on ffmpeg). The request to it
 // already bumped that clip to the front of the server's warmer queue, so just re-request a few
@@ -1635,21 +1650,14 @@ function _thumbRetry(img){
   const delay=Math.min(1000+t*700, 6000);      // 1.7s, 2.4s … up to 6s
   setTimeout(()=>{
     if(!document.body.classList.contains('mode-lib')) return;   // left the Library
-    if(img.dataset.psrc!==undefined) return;    // a preview paused this thumb — leave it
     img.src=base+'?r='+t+'_'+Date.now();        // re-request fresh (warmer likely done by now)
   }, delay);
 }
-// ── Storyboard previewer (DEFAULT) ────────────────────────────────────────────
-// Instead of streaming the clip (flaky on the single-threaded dev server — the "didn't
-// start streaming" fallback), the preview shows ONE sprite image of frames sampled across
-// the whole clip and animates/scrubs it. One image request = as reliable as a thumbnail,
-// no codec, no connection starvation. Full playback is opt-in (▶ Play video).
-//
-// The server now picks a DENSER grid for longer clips (X-Sheet-Grid header) instead of a
-// flat 30 frames for everything — 30 frames over an 87-minute clip was ~1 frame per 3
-// minutes, which is what made the auto-cycle look like a slow, choppy GIF. Read the grid
-// per-sheet (via fetch, not a bare <img src>, so the header is reachable) and size the
-// scrub math off it — SHEET_COLS/ROWS/N below are just the pre-first-load fallback.
+// ── Previewer ─────────────────────────────────────────────────────────────────
+// Video.js 8 plays the original file from /media (Range requests: no conversion, instant
+// seek). The storyboard sprite from /sheet is loaded in the background and used for the
+// thumbnails over the seek bar, plus the "Storyboard" view. The server picks a denser grid
+// for longer clips and reports it in X-Sheet-Grid.
 let SHEET_COLS=5, SHEET_ROWS=6, SHEET_N=30;
 // encodeURI leaves '#' (cuts the URL off) and "'" (breaks CSS url('…')) as they are.
 function _encRel(rel){ return rel.split('/').map(encodeURIComponent).join('/').replace(/'/g,'%27'); }
@@ -1673,43 +1681,59 @@ function _pvPlayFrames(){
     _tri.sheetIdx=((_tri.sheetIdx||0)+1)%SHEET_N; _pvShowFrame(_tri.sheetIdx);
   },90);
 }
-function _pvLoadSheet(i,it,attempt){
-  const sheet=document.getElementById('pvSheet'), frame=document.getElementById('pvSheetFrame');
-  const hint=document.getElementById('pvSheetHint');
-  // Identity, not position: teach-button advances (pvLabel) splice the tagged item out of
-  // _tri.items and leave _tri.pv at the SAME number, so a slower in-flight fetch for the item
-  // that just got spliced away can pass a plain "_tri.pv!==i" check once a different item
-  // slides into that same slot — overwriting the real preview with the stale one's sprite and
-  // fighting the new auto-cycle interval every ~90ms (the flicker). Compare the actual item
-  // object instead of the index.
+// Fetch the current clip's sprite into _tri.sheet. 503 = the builder is busy, ask again.
+function _pvLoadSheet(it,attempt){
   const stale=()=>!document.body.classList.contains('pv-open')||_tri.items[_tri.pv]!==it;
-  sheet.style.display='block';
-  // instant backdrop: the single cached poster, until the sprite arrives
-  frame.style.backgroundImage="url('/thumb/"+_encRel(it.rel)+"')";
-  frame.style.backgroundSize='cover'; frame.style.backgroundPosition='center';
-  if(hint){ hint.textContent='▦ building storyboard…'; hint.classList.add('building'); }
-  if(_tri.sheetObjUrl){ try{URL.revokeObjectURL(_tri.sheetObjUrl);}catch(e){} _tri.sheetObjUrl=null; }
-  _pvAbortSheet();                       // never leave an earlier clip's request hanging
+  _pvAbortSheet();
   const ctl=_tri.sheetAbort=new AbortController();
-  const url='/sheet/'+_encRel(it.rel)+(attempt>0?'?r='+attempt:'');
-  fetch(url,{signal:ctl.signal}).then(r=>{
+  fetch('/sheet/'+_encRel(it.rel)+'?v='+_viewer+(attempt>0?'&r='+attempt:''),{signal:ctl.signal}).then(r=>{
     if(!r.ok){ const err=new Error('not ready'); err.status=r.status; throw err; }
     const grid=(r.headers.get('X-Sheet-Grid')||'5x6').split('x').map(n=>parseInt(n,10)||0);
-    const cols=grid[0]||5, rows=grid[1]||6;
-    return r.blob().then(blob=>({cols,rows,blob}));
+    return r.blob().then(blob=>({cols:grid[0]||5,rows:grid[1]||6,blob}));
   }).then(({cols,rows,blob})=>{
     if(stale())return;
+    _tri.sheet={url:URL.createObjectURL(blob),cols,rows};
     SHEET_COLS=cols; SHEET_ROWS=rows; SHEET_N=cols*rows;
-    const objUrl=URL.createObjectURL(blob); _tri.sheetObjUrl=objUrl;
-    frame.style.backgroundImage="url('"+objUrl+"')";
-    frame.style.backgroundSize=(SHEET_COLS*100)+'% '+(SHEET_ROWS*100)+'%';
-    _tri.sheetIdx=0; _pvShowFrame(0); _pvPlayFrames();
-    if(hint){ hint.textContent='▦ storyboard · hover to scrub'; hint.classList.remove('building'); }
-  }).catch(err=>{   // 503 = the builder is busy, ask again; anything else won't get better
+    if(_tri.view==='sheet')_pvDrawSheet();
+  }).catch(err=>{
     if(stale()||ctl.signal.aborted)return;
-    if(err.status===503&&attempt<30){ _tri.sheetRetry=setTimeout(()=>_pvLoadSheet(i,it,attempt+1), 1000); }
-    else if(hint){ hint.textContent='▦ preview unavailable — use ▶ Play video'; hint.classList.remove('building'); }
+    if(err.status===503&&attempt<30){ _tri.sheetRetry=setTimeout(()=>_pvLoadSheet(it,attempt+1), 1000); }
+    else{ _tri.sheetFailed=true; if(_tri.view==='sheet')_pvDrawSheet(); }
   });
+}
+// Names this window to the server, so moving on only cancels its own storyboard.
+const _viewer=Math.random().toString(36).slice(2,10);
+// Build the storyboard only once the video is going: the two read the same file.
+function _pvQueueSheet(it,delay){
+  clearTimeout(_tri.sheetRetry); _tri.sheetWaiting=it;
+  _tri.sheetRetry=setTimeout(()=>{ _tri.sheetWaiting=null; if(_tri.items[_tri.pv]===it)_pvLoadSheet(it,0); },delay);
+}
+function _pvDropSheet(){
+  _pvStopSheet(); _pvAbortSheet(); _tri.sheetWaiting=null;
+  if(_tri.sheet){ URL.revokeObjectURL(_tri.sheet.url); _tri.sheet=null; }
+  _tri.sheetFailed=false;
+  const tip=document.querySelector('#pvPlayer .pvthumb'); if(tip)tip.style.display='none';
+}
+function _pvDrawSheet(){
+  const it=_tri.items[_tri.pv];if(!it)return;
+  const frame=document.getElementById('pvSheetFrame'), hint=document.getElementById('pvSheetHint');
+  _pvStopSheet();
+  const s=_tri.sheet;
+  frame.style.backgroundImage="url('"+(s?s.url:'/thumb/'+_encRel(it.rel))+"')";
+  frame.style.backgroundSize=s?(s.cols*100)+'% '+(s.rows*100)+'%':'cover';
+  frame.style.backgroundPosition=s?'0 0':'center';
+  hint.textContent=s?'▦ storyboard · hover to scrub':_tri.sheetFailed?'▦ no storyboard for this clip':'▦ building storyboard…';
+  hint.classList.toggle('building',!s&&!_tri.sheetFailed);
+  if(s){ _tri.sheetIdx=0; _pvShowFrame(0); _pvPlayFrames(); }
+}
+// Which thing fills the player box: 'video' | 'native' | 'sheet' | 'fail'
+function _pvView(name){
+  _tri.view=name;
+  const show=(id,on)=>{document.getElementById(id).style.display=on?'block':'none';};
+  show('pvPlayer',name==='video'); show('pvVid',name==='native');
+  show('pvSheet',name==='sheet');  show('pvFallback',name==='fail');
+  document.getElementById('pvSheetBtn').textContent=name==='sheet'?'▶ Video':'▦ Storyboard';
+  if(name!=='sheet')_pvStopSheet();
 }
 function triPreviewByRel(relEnc){
   // triRender bakes a numeric index into each card's onclick at render time, but a delete
@@ -1725,22 +1749,19 @@ function triPreviewByRel(relEnc){
 function triPreview(i){
   const it=_tri.items[i];if(!it)return;_tri.pv=i;
   document.body.classList.add('pv-open');
-  _resumeThumbs();                     // the list is visible: let its posters load
-  _pvStopSheet();
-  _pvAbortSheet();
-  _pvDestroyVs();
-  const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
-  clearTimeout(_tri.pvWatch);
-  try{v.pause();}catch(e){} v.onerror=null; v.removeAttribute('src'); try{v.load();}catch(e){}
-  v.style.display='none'; fb.style.display='none';
+  _pvRelease();
+  _pvDropSheet();
   document.getElementById('pvOpenTab').href='/media/'+_encRel(it.rel);
   document.getElementById('pvClipTitle').textContent=it.rel.split('/').pop();
   const d=it.dick||{};
   const checked=it.tagged?(d.present?`dick ${Math.round((d.score||0)*100)}%`:'no dick'):'not checked';
-  document.getElementById('pvClipSub').textContent=[it.creator,_fmtDur(it.duration),_fmtSz(it.size),checked].filter(Boolean).join(' · ');
+  _tri.subText=[it.creator,_fmtDur(it.duration),_fmtSz(it.size),checked].filter(Boolean).join(' · ');
+  document.getElementById('pvClipSub').textContent=_tri.subText;
   _pvSaveUI(it);
   _triMarkActive();
-  _pvLoadSheet(i,it,0);               // storyboard by default
+  _pvPlay(it);
+  // thumbnails for the seek bar: queued when the video starts (or after 5s if it can't)
+  _pvQueueSheet(it,5000);
 }
 function _pvSaveUI(it){
   const b=document.getElementById('pvSaveBtn');
@@ -1766,167 +1787,122 @@ function _pvScrub(e){
   const fr=Math.max(0,Math.min(0.9999,(e.clientX-r.left)/r.width));
   _pvStopSheet(); _tri.sheetIdx=Math.floor(fr*SHEET_N); _pvShowFrame(_tri.sheetIdx);
 }
-function _pvScrubEnd(){ if(_tri.pv>=0 && document.getElementById('pvSheet').style.display!=='none') _pvPlayFrames(); }
+function _pvScrubEnd(){ if(_tri.view==='sheet'&&_tri.sheet) _pvPlayFrames(); }
 
-// ── Full-video playback (opt-in) ──────────────────────────────────────────────
-// Default player: Video.js 10 (https://videojs.org/docs/guides/installation/html), the
-// skinned <video-player>/<video-skin> web components, with Video.js's official hls.js-backed
-// <hlsjs-video> media element for the HLS source — the combo the Video.js CLI itself hands
-// back for an existing plain-HTML page + an .m3u8 source (`npx @videojs/cli agents init
-// --method cdn --framework html --media hls`). This replaces an earlier plain <video>+bare
-// hls.js build (itself a replacement for Vidstack, whose own HLS provider was slow/flaky and
-// which the project calls deprecated in favour of Video.js 10) — same hls.js engine
-// underneath, now with Video.js's real skin (progress bar, CC, fullscreen) instead of native
-// browser controls. Loaded lazily from the CDN on first use. If the CDN is blocked or the
-// codec is unsupported, we fall back to the bare progressive <video> path (_pvVideoNative)
-// which keeps its own retry / "open in your player" fallback.
+// ── Video.js 8 ────────────────────────────────────────────────────────────────
+// Pinned release with integrity hashes, so a changed CDN file is refused. If it can't load
+// (offline, blocked) the plain browser player takes over.
+const VJS_CDN='https://cdn.jsdelivr.net/npm/video.js@8.24.2/dist/';
 let _vjsReady=null;
 function ensureVideoJs(){
+  if(window.videojs) return Promise.resolve();
   if(_vjsReady) return _vjsReady;
   _vjsReady=new Promise((resolve,reject)=>{
-    try{
-      if(window.customElements && customElements.get('hlsjs-video')){ resolve(true); return; }
-      if(!document.querySelector('script[data-vjs="core"]')){
-        const s=document.createElement('script'); s.type='module';
-        s.src='https://cdn.jsdelivr.net/npm/@videojs/cdn@10.9.0/video.js';
-        s.setAttribute('data-vjs','core');
-        s.onerror=()=>reject(new Error('videojs cdn load failed'));
-        document.head.appendChild(s);
-      }
-      if(!document.querySelector('script[data-vjs="hlsjs"]')){
-        const s=document.createElement('script'); s.type='module';
-        s.src='https://cdn.jsdelivr.net/npm/@videojs/cdn@10.9.0/media/hlsjs-video.js';
-        s.setAttribute('data-vjs','hlsjs');
-        s.onerror=()=>reject(new Error('videojs hlsjs-video cdn load failed'));
-        document.head.appendChild(s);
-      }
-      Promise.all([
-        customElements.whenDefined('video-player'),
-        customElements.whenDefined('video-skin'),
-        customElements.whenDefined('hlsjs-video'),
-      ]).then(()=>resolve(true));
-      setTimeout(()=>reject(new Error('videojs load timeout')), 9000);
-    }catch(e){ reject(e); }
+    const css=document.createElement('link'); css.rel='stylesheet'; css.href=VJS_CDN+'video-js.min.css';
+    css.integrity='sha384-xfG5I3MEODgvS2hsikP3bkQWFgJNS4uI4dJQt7PoOmActllz5+bPWPywC/ow2KWd';
+    css.crossOrigin='anonymous';
+    const js=document.createElement('script'); js.src=VJS_CDN+'alt/video.core.min.js';
+    js.integrity='sha384-fji6b7YuET9JDowSkYC8MTFU1oWPC5nvDl03isE/SwCmJiDOPrJYCOKa+6MWn+dB';
+    js.crossOrigin='anonymous';
+    const fail=()=>{ css.remove(); js.remove(); _vjsReady=null; reject(new Error('video.js did not load')); };
+    js.onload=()=>window.videojs?resolve():fail();
+    js.onerror=fail;
+    setTimeout(()=>{ if(!window.videojs) fail(); }, 9000);
+    document.head.append(css,js);
   });
-  _vjsReady.catch(()=>{ _vjsReady=null; });   // let a later attempt retry after a failure
   return _vjsReady;
 }
-function _pvDestroyVs(){
-  // Clear any still-pending 45s readiness watchdog from a PRIOR _pvVidstack call — unlike the
-  // native-video path (_tri.pvWatch), this used to be a bare local `watch` variable that only
-  // the two event listeners on ITS OWN media element could clear. Reopening the same clip
-  // within 45s left the old watchdog alive; when it fired, stillCurrent() (keyed on the item
-  // object, which hadn't changed) still matched, so it would destroy a second player that had
-  // already loaded fine and force a fallback to native video for no reason.
-  clearTimeout(_tri.vsWatch);
-  try{ if(_tri.vsMedia){ try{_tri.vsMedia.pause&&_tri.vsMedia.pause();}catch(e){} } }catch(e){}
-  try{ if(_tri.vsEl){ _tri.vsEl.remove(); } }catch(e){}
-  _tri.vsEl=null; _tri.vsMedia=null;
-  const w=document.getElementById('pvVs'); if(w){ w.style.display='none'; w.innerHTML=''; }
-  const meta=document.getElementById('pvMeta'); if(meta) meta.style.display='none';
+// One player is reused from clip to clip, so fullscreen, sound and speed carry over.
+function _pvMakePlayer(){
+  if(_tri.player) return _tri.player;
+  const el=document.createElement('video'); el.className='video-js vjs-uni'; el.setAttribute('playsinline','');
+  document.getElementById('pvPlayer').appendChild(el);
+  const p=_tri.player=videojs(el,{
+    controls:true, preload:'auto', fill:true, playbackRates:[0.5,1,1.25,1.5,2],
+    controlBar:{ skipButtons:{backward:10,forward:10}, children:[
+      'playToggle','skipBackward','skipForward','volumePanel','currentTimeDisplay','timeDivider',
+      'durationDisplay','progressControl','customControlSpacer','playbackRateMenuButton',
+      'pictureInPictureToggle','fullscreenToggle'] }
+  });
+  p.muted(true);                                   // every newly opened player starts silent
+  p.on('ratechange',()=>{ if(p.readyState()>0) _tri.rate=p.playbackRate(); });
+  p.on('loadedmetadata',()=>{
+    p.playbackRate(_tri.rate||1);
+    const h=p.videoHeight(), w=p.videoWidth(), side=Math.min(w,h);
+    if(side) document.getElementById('pvClipSub').textContent=_tri.subText+' · '+w+'×'+h;
+  });
+  p.on('playing',()=>{ if(_tri.sheetWaiting) _pvQueueSheet(_tri.sheetWaiting,700); });
+  p.on('error',()=>{ if(_tri.view==='video') _pvView('fail'); });
+  _pvSeekThumbs(p);
+  return p;
 }
-function _pvVidstack(i){
-  const it=_tri.items[i]; if(!it) return;
-  _pvStopSheet();
-  const sheet=document.getElementById('pvSheet'); if(sheet) sheet.style.display='none';
-  const nv=document.getElementById('pvVid'); if(nv){ try{nv.pause();}catch(e){} nv.onerror=null; nv.removeAttribute('src'); try{nv.load();}catch(e){} nv.style.display='none'; }
-  const fb=document.getElementById('pvFallback'); if(fb) fb.style.display='none';
-  _pvDestroyVs();
-  const wrap=document.getElementById('pvVs'); wrap.style.display=''; wrap.innerHTML='';
-  // HLS, not the raw file: a plain progressive <video> on a multi-hundred-MB clip must prime
-  // its whole media cache before canplay fires and can simply never finish on big files. HLS
-  // (ffmpeg -c copy — no re-encode, the library is already browser-safe H.264/AAC) only needs
-  // ONE ~6s segment to start, so startup stops scaling with file size. Cached after first open.
-  const url='/hls/'+_encRel(it.rel)+'.m3u8';
-  const player=document.createElement('video-player');
-  const skin=document.createElement('video-skin');
-  skin.style.display='block'; skin.style.width='100%'; skin.style.height='100%';
-  const media=document.createElement('hlsjs-video');
-  media.setAttribute('playsinline','');
-  media.setAttribute('autoplay',''); media.setAttribute('muted','');
-  try{ media.autoplay=true; media.muted=true; }catch(e){}
-  skin.appendChild(media);
-  player.appendChild(skin);
-  wrap.appendChild(player);               // connect to the document FIRST...
-  media.setAttribute('src', url);         // ...THEN start the load — setting src on a still-
-  _tri.vsEl=player; _tri.vsMedia=media;   // detached element let rapid Next-clicking race the
-                                           // custom element's own connect lifecycle and strand
-                                           // its internal hls.js instance mid-attach (readyState
-                                           // stuck at 0 forever, no error, no further requests).
-  // Identity, not position — see the matching note in _pvLoadSheet: _tri.pv can get reused
-  // for a different item after a teach-button splice, so compare the actual item object.
-  const stillCurrent=()=>_tri.items[_tri.pv]===it;
-  const bail=()=>{ if(stillCurrent()){ _pvDestroyVs(); _pvVideoNative(i); } };
-  // Generous first-open budget: a big file's HLS remux is a one-time ffmpeg stream-copy pass
-  // (no re-encode) that can take a while before the FIRST segment is ready; every open after
-  // that is served from the cache and starts almost instantly.
-  const watch=_tri.vsWatch=setTimeout(()=>{ if(!(media.readyState>=3)) bail(); }, 45000);
-  media.addEventListener('canplay',()=>clearTimeout(watch));
-  media.addEventListener('error',()=>{ clearTimeout(watch); bail(); });
-  // Time + quality readout under the player (hours shown only once the clip needs them).
-  const hms=s=>{s=Math.max(0,Math.round(s||0));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),ss=s%60;
-    return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(ss).padStart(2,'0');};
-  const meta=document.getElementById('pvMeta'), mt=document.getElementById('pvMetaTime'), mq=document.getElementById('pvMetaQuality');
-  meta.style.display='flex';
-  media.addEventListener('timeupdate',()=>{ if(stillCurrent()) mt.textContent=hms(media.currentTime)+' / '+hms(media.duration); });
-  media.addEventListener('loadedmetadata',()=>{
-    if(!stillCurrent()) return;
-    const h=media.videoHeight||0;
-    const label=h>=2000?'4K':h>=1400?'1440p':h>=1000?'1080p':h>=700?'720p':h>=460?'480p':h?h+'p':'';
-    mq.innerHTML=(label?'<b>'+label+'</b> · ':'')+(it.size?_fmtSz(it.size):'');
+// Thumbnail above the seek bar, cut from the storyboard sprite.
+function _pvSeekThumbs(p){
+  const bar=p.controlBar.progressControl, host=bar.el();
+  const tip=document.createElement('div'); tip.className='pvthumb'; host.appendChild(tip);
+  host.addEventListener('pointermove',e=>{
+    const s=_tri.sheet; if(!s){tip.style.display='none';return;}
+    const r=bar.seekBar.el().getBoundingClientRect(); if(!r.width)return;
+    const fr=Math.max(0,Math.min(0.9999,(e.clientX-r.left)/r.width));
+    const k=Math.floor(fr*s.cols*s.rows), col=k%s.cols, row=Math.floor(k/s.cols);
+    tip.style.display='block';
+    tip.style.backgroundImage="url('"+s.url+"')";
+    tip.style.backgroundSize=(s.cols*100)+'% '+(s.rows*100)+'%';
+    tip.style.backgroundPosition=(col*100/(s.cols-1))+'% '+(row*100/(s.rows-1))+'%';
+    const box=host.getBoundingClientRect(), tw=tip.offsetWidth;
+    tip.style.left=Math.max(4,Math.min(box.width-tw-4,e.clientX-box.left-tw/2))+'px';
+  });
+  host.addEventListener('pointerleave',()=>{ tip.style.display='none'; });
+}
+function _pvPlay(it){
+  _pvView('video');
+  const url='/media/'+_encRel(it.rel)+'?v='+_viewer;
+  ensureVideoJs().then(()=>{
+    if(_tri.items[_tri.pv]!==it) return;
+    const p=_pvMakePlayer();
+    p.error(null);
+    p.poster('/thumb/'+_encRel(it.rel));
+    p.src({src:url, type:/\.webm$/i.test(it.rel)?'video/webm':'video/mp4'});
+    if(_tri.view==='video') { const r=p.play(); if(r&&r.catch) r.catch(()=>{}); }
+  }).catch(()=>{
+    if(_tri.items[_tri.pv]!==it) return;
+    const v=document.getElementById('pvVid');
+    v.onerror=()=>{ if(v.getAttribute('src')) _pvView('fail'); };
+    _pvView('native'); v.src=url; v.play().catch(()=>{});
   });
 }
-function _pvVideo(i){
-  const it=_tri.items[i]; if(!it) return;
-  _pauseThumbs();                      // free connections for the stream
-  ensureVideoJs()
-    .then(()=>{ if(_tri.items[_tri.pv]===it) _pvVidstack(i); })
-    .catch(()=>{ if(_tri.items[_tri.pv]===it) _pvVideoNative(i); });
+// Let go of the file: Windows can't recycle a video the player is still reading.
+function _pvRelease(){
+  const els=[document.getElementById('pvVid')];
+  if(_tri.player){ _tri.player.pause(); els.push(_tri.player.el().querySelector('video')); }
+  els.forEach(v=>{ if(v&&v.getAttribute('src')){ v.onerror=null; v.removeAttribute('src'); v.load(); } });
 }
-function _pvVideoNative(i){
-  const it=_tri.items[i];if(!it)return;
-  _pvStopSheet();
-  _pvDestroyVs();
-  document.getElementById('pvSheet').style.display='none';
-  const url='/media/'+_encRel(it.rel);
-  const v=document.getElementById('pvVid'), fb=document.getElementById('pvFallback');
-  v.poster='/thumb/'+_encRel(it.rel);
-  fb.style.display='none'; v.style.display='';
-  const canH264 = v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== '';
-  const MAX_RETRY = 3;
-  // Identity, not position — see the matching note in _pvLoadSheet.
-  const stale=()=>!document.body.classList.contains('pv-open')||_tri.items[_tri.pv]!==it;
-  const showFb=()=>{clearTimeout(_tri.pvWatch);if(!stale()){try{v.pause();}catch(e){}v.style.display='none';fb.style.display='block';}};
-  const hideFb=()=>{clearTimeout(_tri.pvWatch);if(stale())return;fb.style.display='none';v.style.display='';};
-  const load=(attempt)=>{
-    if(stale())return;
-    clearTimeout(_tri.pvWatch);
-    v.src=attempt>0 ? url+(url.includes('?')?'&':'?')+'r='+attempt : url;
-    v.load(); v.play().catch(()=>{});
-    _tri.pvWatch=setTimeout(()=>{
-      if(stale())return;
-      if(v.readyState===0){ if(attempt<MAX_RETRY) load(attempt+1); else showFb(); }
-    }, attempt===0?12000:8000);
-  };
-  v.onerror=()=>{
-    if(stale())return;
-    const code=v.error?v.error.code:0;
-    if(code===1)return;
-    if(code===4 && !canH264){ showFb(); return; }
-    const next=(_tri.pvErr=(_tri.pvErr||0)+1);
-    if(next<=MAX_RETRY) setTimeout(()=>load(next),250); else showFb();
-  };
-  v.onloadeddata=hideFb; v.oncanplay=hideFb;
-  _tri.pvErr=0; clearTimeout(_tri.pvWatch);
-  if(!canH264){ v.src=url; showFb(); } else { load(0); }
+function pvTogglePlay(){
+  const v=_tri.view==='native'?document.getElementById('pvVid'):_tri.player;
+  if(!v||(_tri.view!=='video'&&_tri.view!=='native'))return;
+  const paused=typeof v.paused==='function'?v.paused():v.paused;
+  if(paused){ const r=v.play(); if(r&&r.catch) r.catch(()=>{}); } else v.pause();
 }
-function pvPlayVideo(){ if(_tri.pv>=0)_pvVideo(_tri.pv); }
+function pvFullscreen(){
+  if(!_tri.player||_tri.view!=='video')return;
+  if(_tri.player.isFullscreen()) _tri.player.exitFullscreen(); else _tri.player.requestFullscreen();
+}
+function pvToggleSheet(){
+  if(!_tri.items[_tri.pv])return;
+  if(_tri.view==='sheet'){
+    _pvView(_tri.player?'video':'native'); pvTogglePlay();
+  }else{
+    if(_tri.player)_tri.player.pause(); document.getElementById('pvVid').pause();
+    if(_tri.sheetWaiting) _pvQueueSheet(_tri.sheetWaiting,0);    // asked for it: build now
+    _pvView('sheet'); _pvDrawSheet();
+  }
+}
 function pvOpenPlayer(){
   const it=_tri.items[_tri.pv];if(!it)return;
   fetch('/api/triage/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel:it.rel})})
     .then(r=>r.json()).then(j=>{if(typeof toast==='function')toast(j.ok?('▶ Opening in '+(j.player&&j.player!=='default'?j.player:'your player')+'…'):('⚠ '+(j.error||'open failed')));}).catch(()=>{});
 }
-function pvRetry(){ if(_tri.pv>=0)_pvVideo(_tri.pv); }   // the fallback's ↻ Retry re-tries the video
+function pvRetry(){ const it=_tri.items[_tri.pv]; if(it)_pvPlay(it); }
 function pvLabel(label){
   const it=_tri.items[_tri.pv];if(!it)return;
   const rel=it.rel, idx=_tri.pv;
@@ -1954,7 +1930,13 @@ async function triLearnNow(){
   }catch(e){}
   setTimeout(triStatus,1800);
 }
-function triClose(){document.body.classList.remove('pv-open');_pvStopSheet();_pvAbortSheet();_pvDestroyVs();const v=document.getElementById('pvVid');clearTimeout(_tri.pvWatch);v.pause();v.removeAttribute('src');v.load();const s=document.getElementById('pvSheet');if(s)s.style.display='none';_tri.pv=-1;_resumeThumbs();_triMarkActive();}
+function triClose(){
+  document.body.classList.remove('pv-open');
+  _pvRelease(); _pvDropSheet();
+  if(_tri.player){ _tri.player.dispose(); _tri.player=null; }
+  _pvView('video');
+  _tri.pv=-1; _triMarkActive();
+}
 async function pvNav(dir){
   let n=_tri.pv+dir;
   if(n>=_tri.items.length-2&&!_tri.done&&!_tri.busy){await triLoad(false);}
@@ -1966,6 +1948,7 @@ function pvDelete(){
   const rel=it.rel, idx=_tri.pv;
   // OPTIMISTIC: drop it from the list + grid and advance to the next clip NOW; recycle in the
   // background so the triage loop never stalls on the server. (Recycle Bin = reversible if it fails.)
+  _pvRelease();
   _tri.items.splice(idx,1);
   _tri.sel.delete(rel);
   const card=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(rel)}"]`);
@@ -1986,11 +1969,14 @@ document.addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   const t=e.composedPath()[0];
   if(t&&t.matches&&t.matches('input:not([type=checkbox]),select,textarea,[contenteditable]'))return;
-  if(e.key==='Escape')triClose();
+  const inPlayer=sel=>t&&t.closest&&t.closest(sel);
+  if(e.key==='Escape'){ if(!inPlayer('.vjs-menu,.vjs-menu-button'))triClose(); }
+  else if((e.key===' '||e.key==='k')&&!inPlayer('button,a,input,[role=button],[role=menuitem],[role=slider]')){e.preventDefault();pvTogglePlay();}
+  else if(e.key==='f'||e.key==='F'){e.preventDefault();pvFullscreen();}
   else if(e.key==='ArrowRight')pvNav(1);
   else if(e.key==='ArrowLeft')pvNav(-1);
   else if(e.key==='d'||e.key==='D'){e.preventDefault();pvDelete();}
-  else if(e.key==='v'||e.key==='V'){e.preventDefault();pvPlayVideo();}
+  else if(e.key==='v'||e.key==='V'){e.preventDefault();pvToggleSheet();}
   else if(e.key==='s'||e.key==='S'){e.preventDefault();pvToggleSave();}
   else if(e.key==='1'){e.preventDefault();pvLabel('real');}
   else if(e.key==='2'){e.preventDefault();pvLabel('dildo');}

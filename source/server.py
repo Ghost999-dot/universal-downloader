@@ -1057,21 +1057,30 @@ def _save_totals():
 
 _load_totals()
 
-def _disk_album_ids(folder):
-    """Distinct albums in a profile folder. Grouped by album TITLE (filename minus the
-       trailing ' (N)' index and any ' [id]' tag), because not every downloaded file is
-       id-tagged — counting by id alone badly under-counts."""
-    keys = set()
+def _scan_folder(folder):
+    """One directory read: (finished files, distinct albums). Albums are grouped by TITLE
+       (filename minus the trailing ' (N)' index and any ' [id]' tag), because not every
+       downloaded file is id-tagged — counting by id alone badly under-counts.
+       os.scandir knows what is a file without asking the disk about each one, which over
+       tens of thousands of files is the difference between seconds and minutes."""
+    count, keys = 0, set()
     try:
-        for f in folder.iterdir():
-            if not (f.is_file() and f.suffix != ".part"): continue
-            b = re.sub(r"\.[^.]+$", "", f.name)          # drop extension
-            b = re.sub(r"\s*\[[^\[\]]*\]\s*$", "", b)     # drop trailing [id]
-            b = re.sub(r"\s*\(\d+\)\s*$", "", b)          # drop trailing (N) index
-            b = b.strip().lower()
-            if b: keys.add(b)
+        with os.scandir(folder) as entries:
+            for f in entries:
+                if f.name.endswith(".part") or not f.is_file():
+                    continue
+                count += 1
+                b = re.sub(r"\.[^.]+$", "", f.name)          # drop extension
+                b = re.sub(r"\s*\[[^\[\]]*\]\s*$", "", b)     # drop trailing [id]
+                b = re.sub(r"\s*\(\d+\)\s*$", "", b)          # drop trailing (N) index
+                b = b.strip().lower()
+                if b: keys.add(b)
     except Exception: pass
-    return keys
+    return count, keys
+
+def _disk_album_ids(folder):
+    """Distinct albums in a profile folder."""
+    return _scan_folder(folder)[1]
 
 _disk_done_cache: Dict[str, tuple] = {}     # creator -> (album_count, ts); short TTL so polls stay cheap
 _disk_done_lock = threading.Lock()
@@ -3000,9 +3009,12 @@ def api_preview():
                    platform=info.get("extractor_key", "") or info.get("extractor", ""),
                    items=items[:2000])    # display cap only; count is the true total
 
-@app.route("/api/library")
-def api_library():
-    """Per-profile counts so you can track how many videos each profile has."""
+_lib_cache = {"items": None, "at": 0.0}
+_lib_scan_lock = threading.Lock()
+LIB_TTL = 20.0                      # seconds a finished scan is reused
+
+def _library_rows():
+    """Per-profile counts, read from disk."""
     items = []
     for typ, sub in SUBDIRS.items():                # video / audio / image / live
         base = DL_ROOT / sub
@@ -3010,12 +3022,26 @@ def api_library():
             continue
         for d in base.iterdir():
             if d.is_dir():
-                cnt = sum(1 for f in d.iterdir() if f.is_file() and f.suffix != ".part")
+                cnt, albums = _scan_folder(d)
                 items.append({"type": typ, "name": d.name, "count": cnt,
-                              "albums_done": len(_disk_album_ids(d)),
+                              "albums_done": len(albums),
                               "albums_total": _totals.get(d.name)})
     items.sort(key=lambda x: -x["count"])
-    return jsonify(items)
+    return items
+
+def _library_cached():
+    """One scan at a time: requests that arrive during it wait and share the result, so a
+       slow disk can never pile up scans behind each other."""
+    with _lib_scan_lock:
+        if _lib_cache["items"] is None or time.time() - _lib_cache["at"] > LIB_TTL:
+            _lib_cache["items"] = _library_rows()
+            _lib_cache["at"] = time.time()
+        return _lib_cache["items"]
+
+@app.route("/api/library")
+def api_library():
+    """Per-profile counts so you can track how many videos each profile has."""
+    return jsonify(_library_cached())
 
 def _safe_profile_name(prof) -> bool:
     """A profile is a single folder name: no '..', no path separators, no drive letters.
@@ -3710,129 +3736,20 @@ def media(rel):
     if not p:
         return ("not found", 404)
     _media_active[0] = time.time()                  # tell the thumb-warmer to back off NOW
+    viewer = request.args.get("v", "")
+    if viewer and viewer == _sheet_for[0] and rel != _sheet_for[1]:
+        _sheet_latest[0] = ""           # that window moved on: its old storyboard build gives up
     return send_file(str(p), conditional=True)     # Range support -> instant seek/preview
 
 
-# ── On-demand HLS (fixes big files that spin forever in the <video>/MSE path) ──────────────
-# A plain progressive <video> on a multi-hundred-MB file must prime its whole media cache
-# before `canplay` fires — on localhost that priming can simply never finish for very long
-# clips, even though /media itself serves Range requests in milliseconds. HLS sidesteps this
-# structurally: the player only ever needs ONE small (~6s) segment to start, so startup time
-# stops scaling with file size. This is exactly the mechanism ani.pm / Jellyfin / Plex use.
-# Because the library's files are already browser-safe H.264 (Constrained Baseline) + AAC,
-# ffmpeg does a pure STREAM COPY (-c copy) — no re-encode, just a fast one-time repackage —
-# cached on disk so every open after the first is instant.
-HLS_DIR      = ML_DIR_APP / "hls"
-_hls_inflight = set()
-_hls_lock     = threading.Lock()
-_SEG_RE       = re.compile(r"^seg_\d{5}\.ts$")
-
-# Separate limits so a storyboard being built can never block "Play video". The HLS remux is
-# a cheap stream copy; a storyboard decodes dozens of frames, so only one is built at a time.
-_hls_semaphore   = threading.BoundedSemaphore(2)
+# ── Storyboard limits ──────────────────────────────────────────────────────────
+# A storyboard decodes dozens of frames, so only one is built at a time.
 _sheet_semaphore = threading.BoundedSemaphore(1)
 _sheet_latest    = [""]          # output name of the newest storyboard request (latest wins)
+_sheet_for       = ["", ""]      # ...and which window wants it, for which video
 _sheet_failed    = {}            # output name -> time it failed, so bad files aren't rebuilt nonstop
 SHEET_FAIL_TTL   = 600
 SHEET_WORKERS    = 4             # single-threaded ffmpeg processes per storyboard
-
-
-def _hls_key(rel: str, mtime) -> str:
-    return hashlib.md5(f"hls:{rel}:{int(mtime)}".encode("utf-8", "ignore")).hexdigest()
-
-
-def _ensure_hls(p: Path, outdir: Path):
-    """One-shot ffmpeg -c copy remux into an HLS VOD playlist (TS segments). Deduped so two
-    opens of the same file don't both remux; atomic rename so a reader never sees a half
-    written playlist."""
-    idx = outdir / "index.m3u8"
-    if idx.exists():
-        return idx
-    if not FFMPEG_EXE.exists():
-        return None
-    k = str(outdir)
-    with _hls_lock:
-        if k in _hls_inflight:
-            busy = True
-        else:
-            _hls_inflight.add(k); busy = False
-    if busy:                               # another request is already remuxing — wait for it
-        for _ in range(200):               # up to ~60s for a big file's one-time remux
-            if idx.exists():
-                return idx
-            time.sleep(0.3)
-        return idx if idx.exists() else None
-    got_slot = _hls_semaphore.acquire(timeout=8)
-    if not got_slot:
-        with _hls_lock:
-            _hls_inflight.discard(k)
-        return None                        # fail fast; client (or its own retry/watchdog) tries again
-    try:
-        outdir.mkdir(parents=True, exist_ok=True)
-        tmp_idx = outdir / "index.tmp.m3u8"
-        cmd = [str(FFMPEG_EXE), "-y", "-i", str(p),
-               "-map", "0:v:0", "-map", "0:a:0?",
-               "-c", "copy",                                    # NEVER re-encode
-               "-f", "hls", "-hls_time", "6",
-               "-hls_playlist_type", "vod",
-               "-hls_segment_type", "mpegts",
-               "-hls_flags", "independent_segments",
-               "-hls_segment_filename", str(outdir / "seg_%05d.ts"),
-               str(tmp_idx)]
-        # -c copy is a pure stream-copy remux (no re-encode) — even an 824MB file measured
-        # ~4s. 900s let one stuck/misbehaving ffmpeg process hold a semaphore slot for up to
-        # 15 MINUTES, which is how a single bad file could make generation look "stuck
-        # forever" for everyone else. Kill it well before that and let the client retry.
-        subprocess.run(cmd, capture_output=True, timeout=120, creationflags=_BG_FLAGS)
-        if tmp_idx.exists() and tmp_idx.stat().st_size > 0:
-            try: os.replace(tmp_idx, idx)
-            except Exception: pass
-        return idx if idx.exists() else None
-    except Exception:
-        return None
-    finally:
-        _hls_semaphore.release()
-        with _hls_lock:
-            _hls_inflight.discard(k)
-
-
-@app.route("/hls/<path:rel>")
-def hls_playlist(rel):
-    """rel on the wire is '<relpath>.m3u8' (mirrors /media's plain relpath routing). Builds
-    (or reuses) the cached HLS remux and rewrites segment names to the /hls/seg/ route."""
-    if not rel.endswith(".m3u8"):
-        return ("not found", 404)
-    real_rel = rel[:-5]
-    p = _safe_media(real_rel)
-    if not p:
-        return ("not found", 404)
-    _media_active[0] = time.time()
-    key = _hls_key(real_rel, p.stat().st_mtime)
-    outdir = HLS_DIR / key
-    idx = _ensure_hls(p, outdir)
-    if not idx:
-        return ("hls remux failed", 500)
-    try:
-        body = idx.read_text(encoding="utf-8", errors="replace")
-    except Exception:
-        return ("hls remux failed", 500)
-    body = body.replace("seg_", f"/hls/seg/{key}/seg_")
-    resp = Response(body, mimetype="application/vnd.apple.mpegurl")
-    resp.headers["Cache-Control"] = "no-cache"   # tiny; segments below carry the real cache
-    return resp
-
-
-@app.route("/hls/seg/<key>/<name>")
-def hls_segment(key, name):
-    if not re.fullmatch(r"[0-9a-f]{32}", key) or not _SEG_RE.match(name):
-        return ("not found", 404)
-    f = HLS_DIR / key / name
-    if not f.exists():
-        return ("not found", 404)
-    _media_active[0] = time.time()
-    resp = send_file(str(f), conditional=True, mimetype="video/mp2t")
-    resp.headers["Cache-Control"] = "public, max-age=86400"
-    return resp
 
 
 def _thumb_out(rel: str, mtime) -> Path:
@@ -4145,6 +4062,7 @@ def sheet(rel):
             return ("unreadable video", 422)
         cols, rows, tile_w, tile_h = _pick_grid(dur)
         out = _sheet_out(rel, mtime, cols, rows)
+        _sheet_for[:] = [request.args.get("v", ""), rel]
         result = _gen_sheet(p, out, dur, cols, rows, tile_w, tile_h)
         if out.exists():
             resp = send_file(str(out), mimetype="image/jpeg")
@@ -4237,6 +4155,17 @@ def api_triage_tag():
         return jsonify(ok=False, error=str(e)), 200
 
 
+def _recycle_unlocked(path, tries=6, pause=0.5) -> bool:
+    """_recycle, retried: the player or a storyboard build can hold a video open for a
+       moment after the page has asked for it to be deleted."""
+    for attempt in range(tries):
+        if _recycle(path):
+            return True
+        if attempt < tries - 1:
+            time.sleep(pause)
+    return False
+
+
 @app.route("/api/triage/delete", methods=["POST"])
 def api_triage_delete():
     if not _same_origin():
@@ -4248,7 +4177,7 @@ def api_triage_delete():
         p = _safe_media(rel)
         if not p:
             fail.append(rel); continue
-        if _recycle(p):
+        if _recycle_unlocked(p):
             side = Path(str(p) + ".tags.json")
             if side.exists():
                 _recycle(side)
@@ -4284,7 +4213,7 @@ def api_triage_delete_creator():
     # count before (best-effort)
     with _lib_lock:
         had = sum(1 for it in _lib["items"] if it["creator"] == creator)
-    if not _recycle(folder):
+    if not _recycle_unlocked(folder):
         return jsonify(ok=False, error="couldn't delete — files may be in use by an active "
                        "download. Block the poster or pause downloads, then retry."), 200
     # purge caches

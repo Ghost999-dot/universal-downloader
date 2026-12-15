@@ -295,3 +295,70 @@ def test_unreadable_saved_list_is_not_overwritten(srv, saved_clip):
     srv.SAVED_F.write_text("{broken", encoding="utf-8")
     assert _save(srv, saved_clip, True).get_json()["ok"] is False
     assert srv.SAVED_F.read_text(encoding="utf-8") == "{broken"
+
+
+# ── deleting a video the player is still holding ──
+def test_recycle_is_retried_until_the_file_is_released(srv, monkeypatch):
+    calls = []
+    monkeypatch.setattr(srv, "_recycle", lambda p: calls.append(p) or len(calls) == 3)
+    assert srv._recycle_unlocked("x.mp4", tries=5, pause=0) is True
+    assert len(calls) == 3
+
+
+def test_recycle_gives_up_on_a_file_that_stays_locked(srv, monkeypatch):
+    calls = []
+    monkeypatch.setattr(srv, "_recycle", lambda p: calls.append(p) and False)
+    assert srv._recycle_unlocked("x.mp4", tries=3, pause=0) is False
+    assert len(calls) == 3
+
+
+# ── the dashboard's library panel: cheap to ask for, however big the library is ──
+def _library_tree(srv, tmp_path, monkeypatch):
+    creator = tmp_path / "videos" / "someone"
+    creator.mkdir(parents=True)
+    for name in ("Album one (1) [ab].mp4", "Album one (2) [ab].mp4", "Album two.mp4", "Album three.mp4.part"):
+        (creator / name).write_bytes(b"x")
+    monkeypatch.setattr(srv, "DL_ROOT", tmp_path)
+    monkeypatch.setitem(srv._lib_cache, "items", None)
+
+
+def test_library_counts_finished_files_and_albums(srv, tmp_path, monkeypatch):
+    _library_tree(srv, tmp_path, monkeypatch)
+    [row] = srv._library_cached()
+    assert (row["name"], row["type"], row["count"], row["albums_done"]) == ("someone", "video", 3, 2)
+
+
+def test_library_requests_arriving_together_share_one_scan(srv, tmp_path, monkeypatch):
+    import threading, time
+    _library_tree(srv, tmp_path, monkeypatch)
+    scans, real = [], srv._library_rows
+
+    def slow_scan():
+        scans.append(1)
+        time.sleep(0.2)
+        return real()
+
+    monkeypatch.setattr(srv, "_library_rows", slow_scan)
+    threads = [threading.Thread(target=srv._library_cached) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    srv._library_cached()                       # still fresh: no second pass
+    assert len(scans) == 1
+
+
+def test_opening_another_video_stops_the_old_storyboard(srv, tmp_path, monkeypatch):
+    for name in ("a.mp4", "b.mp4"):
+        (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(srv, "VIDEOS_ROOT", tmp_path)
+    client = srv.app.test_client()
+    srv._sheet_for[:] = ["window1", "a.mp4"]
+    srv._sheet_latest[0] = "job"
+    client.get("/media/a.mp4?v=window1").close()
+    assert srv._sheet_latest[0] == "job"          # playing the clip being built: carry on
+    client.get("/media/b.mp4?v=window2").close()
+    client.get("/media/b.mp4").close()
+    assert srv._sheet_latest[0] == "job"          # another window playing is none of our business
+    client.get("/media/b.mp4?v=window1").close()
+    assert srv._sheet_latest[0] == ""             # that window moved on: the build gives up
