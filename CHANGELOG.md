@@ -9,6 +9,33 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Re-checking old answers
+- `python ml/tag_folder.py --recheck` redoes the answers a newer checker may change: clips
+  where something had been found, or whose length could not be read. Your own picks are never
+  overwritten, and it carries on where it left off if stopped.
+
+### A second detector for what the first one misses
+- When NudeNet finds no male genitalia in any frame, EraX-NSFW gets a look, and needs a find
+  in two frames. What it finds still goes to the checker to decide. Optional: it is used when
+  its converted model files are in `ml/model/erax/` (small for tagging, medium for learning
+  from toy and real picks).
+- Picks that gave the checker nothing before can now teach it.
+- A long run of picks is saved every 25 clips, so stopping it no longer loses the whole batch.
+
+### A better checker
+- The real-or-toy checker now uses the SigLIP image model when its file is in
+  `ml/model/siglip/` (CLIP otherwise). On videos it had not learned from it went from 60% to
+  70% right.
+- Each labelled image is run through the image model once and remembered, so retraining only
+  has to look at the new ones.
+- Videos with certain characters in their names reported no length, so only their opening
+  seconds were checked. They are now sampled across the whole clip.
+
+### An honest accuracy number
+- The checker's accuracy is now measured on videos it did not learn from. Images from one
+  video look alike, and having them on both sides of the test flattered the score (67% shown,
+  60% real on the same labels).
+
 ### Tagging shows its work
 - **Tag now** opens a live panel: how many new videos are done, how many were flagged, and the
   last 12 tagged with their thumbnails and verdicts. It also picks up a pass that was still

@@ -7,6 +7,7 @@ rebuilds it from every sidecar at the first batch and at the end.
   python tag_folder.py                       # tag all of downloads/videos
   python tag_folder.py --folder "<path>" --workers 4 --frames 5
   python tag_folder.py --watch               # keep running, tag new files as they land
+  python tag_folder.py --recheck             # redo old answers the newer checker may change
 """
 from __future__ import annotations
 import argparse
@@ -79,11 +80,11 @@ def _needs_tag(path) -> bool:
     return not os.path.exists(side)
 
 
-def _worker(path_str: str, frames: int):
+def _worker(path_str: str, frames: int, force: bool = False):
     # runs in a child process: its own ONNX sessions
     import tagger
     try:
-        t = tagger.tag_file(path_str, frames=frames)
+        t = tagger.tag_file(path_str, frames=frames, force=force)
         d = t.get("dick", {})
         toy = bool((t.get("dildo") or {}).get("present"))
         return (path_str, True, bool(d.get("present")), float(d.get("score", 0)), toy)
@@ -91,32 +92,49 @@ def _worker(path_str: str, frames: int):
         return (path_str, False, False, 0.0, False)
 
 
-def _collect(folder):
+def _worth_redoing(path, encoder: str) -> bool:
+    """An old answer a newer checker may change: something was found in the clip, or its
+    length couldn't be read so only the start was looked at. Never one of the user's picks."""
+    tag = paths.load_json(path.with_name(path.name + ".tags.json"), None)
+    if not tag or tag.get("user_label") or str(tag.get("model")).startswith(encoder + "+"):
+        return False
+    dick = tag.get("dick") or {}
+    return bool(dick.get("source") == "model" or dick.get("present")
+                or "MALE_GENITALIA_EXPOSED" in (tag.get("labels") or {})
+                or not tag.get("duration"))
+
+
+def _collect(folder, recheck: bool = False):
+    if recheck:
+        import embed
+        encoder = embed.current()
     vids = []
     for p in paths.iter_media(folder):
-        if paths.is_video(p) and _needs_tag(p):
+        if paths.is_video(p) and (_worth_redoing(p, encoder) if recheck else _needs_tag(p)):
             vids.append(str(p))
     return vids
 
 
-def run_once(folder, workers, frames):
+def run_once(folder, workers, frames, recheck=False):
     with Progress() as progress:
-        return _run(folder, workers, frames, progress)
+        return _run(folder, workers, frames, progress, recheck)
 
 
-def _run(folder, workers, frames, progress):
-    vids = _collect(folder)
+def _run(folder, workers, frames, progress, recheck):
+    vids = _collect(folder, recheck)
     progress.set(phase="tagging", total=len(vids))
     if not vids:
         return 0
-    print(f"tagging {len(vids)} untagged videos with {workers} workers ...", flush=True)
+    what = "old answers to check again" if recheck else "untagged videos"
+    print(f"tagging {len(vids)} {what} with {workers} workers ...", flush=True)
     done = 0
     hits = 0
     t0 = time.time()
     fresh = []          # tagged but not in the index yet
     rebuilt = False
     with ProcessPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(_worker, v, frames) for v in vids]
+        extra = (True,) if recheck else ()
+        futs = [ex.submit(_worker, v, frames, *extra) for v in vids]
         for fut in futs:
             fut.add_done_callback(lambda f: progress.add(f.result()))
         for fut in as_completed(futs):
@@ -152,6 +170,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--frames", type=int, default=5)
     ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--recheck", action="store_true")
     ap.add_argument("--interval", type=int, default=30)
     args = ap.parse_args()
     import pathlib
@@ -166,7 +185,7 @@ def main():
                 print("pass error:", e, flush=True)
             time.sleep(args.interval)
     else:
-        run_once(folder, args.workers, args.frames)
+        run_once(folder, args.workers, args.frames, recheck=args.recheck)
 
 
 if __name__ == "__main__":

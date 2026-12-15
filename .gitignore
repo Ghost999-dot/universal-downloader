@@ -53,4 +53,5 @@ ml/*.jsonl
 ml/tags_index.json
 ml/tag_progress.json
 ml/.venv/
+ml/.venv-*/
 ml/ffmpeg.exe

@@ -39,6 +39,7 @@ UNTRAINED   = paths.DATASET_DIR / "untrained.json"       # crops added since the
 RETRAIN_EVERY = 10          # retrain once this many new crops have added up (train.py still gates quality)
 FRAMES        = 8           # frames sampled per labelled video
 PER_VIDEO_CAP = 6           # max crops kept per video
+CHECKPOINT    = 25          # save progress after this many clips
 MIN_SCORE     = 0.25        # NudeNet score floor for a candidate crop
 
 _LABEL_TO_CLASS = {"real": "dick", "dildo": "dildo", "none": "neither"}
@@ -122,6 +123,7 @@ def _extract_crops_for(rel: str, cls: str) -> list[str]:
     prefix = _rel_prefix(rel)
     saved: list[str] = []
     best = []  # (score, PIL image, frame_idx)
+    second = ""
     with tempfile.TemporaryDirectory() as td:
         frames = paths.sample_frames(video, FRAMES, pathlib.Path(td))
         for fi, fp in enumerate(frames):
@@ -129,9 +131,13 @@ def _extract_crops_for(rel: str, cls: str) -> list[str]:
             for crop, d in detect.candidate_crops(fp, dets, min_score=MIN_SCORE):
                 if d.get("class") == detect.MALE_EXPOSED:
                     best.append((float(d.get("score", 0)), crop.copy(), fi))
+        if not best:        # the second detector still finds something to learn from
+            best = [(float(d.get("score", 0)), crop, fi)
+                    for crop, d, fi in detect.second_opinion_crops(frames, careful=cls != "neither")]
+            second = "x" if best else ""
     best.sort(key=lambda t: t[0], reverse=True)
     for idx, (_score, crop, fi) in enumerate(best[:PER_VIDEO_CAP]):
-        name = f"{prefix}__f{fi:02d}_{idx}.jpg"
+        name = f"{prefix}__f{fi:02d}_{second}{idx}.jpg"
         try:
             crop.convert("RGB").save(paths.CROPS_DIR / name, "JPEG", quality=90)
             saved.append(name)
@@ -155,6 +161,18 @@ def process(force_train: bool = False) -> dict:
     before_n = len(rows)
     changed = 0
     added = 0
+
+    def save():
+        nonlocal added
+        _write_csv_rows(rows)
+        paths.save_json(LEARN_STATE, state)
+        if added:
+            stored = (paths.load_json(UNTRAINED, {}) or {}).get("crops", 0)
+            paths.save_json(UNTRAINED, {"crops": stored + added})
+            added = 0
+        if LOCK_FILE.exists():      # still alive: don't let the lock look abandoned
+            os.utime(LOCK_FILE)
+
     for rel, lab in pending.items():
         cls = _LABEL_TO_CLASS[lab]
         prefix = _rel_prefix(rel)
@@ -168,17 +186,16 @@ def process(force_train: bool = False) -> dict:
         changed += 1
         if crops:
             print(f"  {rel} -> {cls}: +{len(crops)} crops", flush=True)
+        if changed % CHECKPOINT == 0:
+            save()
 
     if changed:
-        _write_csv_rows(rows)
-        paths.save_json(LEARN_STATE, state)
+        save()
 
     new_rows = len(rows) - before_n
     # retrain? The count is kept on disk: picks usually arrive one per run, and one
     # clip never yields RETRAIN_EVERY crops by itself.
-    waiting = (paths.load_json(UNTRAINED, {}) or {}).get("crops", 0) + added
-    if added:
-        paths.save_json(UNTRAINED, {"crops": waiting})
+    waiting = (paths.load_json(UNTRAINED, {}) or {}).get("crops", 0)
     labels_present = {r["label"] for r in rows}
     trained = False
     want_train = force_train or (waiting >= RETRAIN_EVERY)

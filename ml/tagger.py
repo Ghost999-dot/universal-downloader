@@ -60,6 +60,7 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
     model = _model()
     labels: dict[str, float] = {}
     crops = []  # (PIL image, det)
+    finder = None
 
     if paths.is_video(path):
         kind = "video"
@@ -73,6 +74,10 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
                 for crop, d in detect.candidate_crops(f, dets):
                     if d.get("class") == detect.MALE_EXPOSED:
                         crops.append(crop.copy())
+            if not crops and model is not None:     # nothing seen: ask the second detector
+                crops = [crop for crop, _d, _i in detect.second_opinion_crops(fr)]
+                if crops:
+                    finder = "erax"
     else:
         kind = "image"
         nframes = 1
@@ -89,7 +94,7 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
     if crops and model is not None:
         try:
             import embed
-            X = embed.embed_images(crops)
+            X = embed.embed_images(crops, model.get("clip"))
             proba = model["clf"].predict_proba(X)
             lab = list(model["clf"].classes_)
             di = lab.index("dick") if "dick" in lab else None
@@ -126,9 +131,15 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
         "frames": nframes,
         "labels": {k: round(v, 4) for k, v in labels.items()},
         "dick": dick, "dildo": dildo,
-        "model": (f"vitb32+logreg@{model['trained_at']}" if model else None),
+        "model": (f"{model.get('clip')}+logreg@{model['trained_at']}" if model else None),
         "tagged_at": int(time.time()), "ver": 1,
     }
+    if finder:
+        tag["finder"] = finder      # which detector found what the checker judged
+    # tagging again must not undo a pick the user made, even one made while this ran
+    current = paths.load_json(side, None) if side.exists() else None
+    if current and current.get("user_label"):
+        return current
     try:
         paths.save_json(side, tag)
     except Exception:

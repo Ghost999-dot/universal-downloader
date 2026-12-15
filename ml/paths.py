@@ -62,14 +62,16 @@ def video_duration(path: pathlib.Path) -> float:
             out = subprocess.run(
                 [str(FFPROBE), "-v", "error", "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-                capture_output=True, text=True, timeout=30)
+                capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=30)
             return float(out.stdout.strip() or 0.0)
         except Exception:
             return 0.0
     # Fallback: parse ffmpeg -i stderr "Duration: HH:MM:SS.xx"
     try:
         out = subprocess.run([str(FFMPEG), "-i", str(path)],
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, text=True, encoding="utf-8",
+                                 errors="replace", timeout=30)
         import re
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", out.stderr)
         if m:
