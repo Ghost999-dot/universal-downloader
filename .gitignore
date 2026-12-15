@@ -55,3 +55,6 @@ ml/tag_progress.json
 ml/.venv/
 ml/.venv-*/
 ml/ffmpeg.exe
+
+# half-written copies of the private files above (they hold the same names)
+*.tmp
