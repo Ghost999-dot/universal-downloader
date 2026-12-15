@@ -10,7 +10,7 @@ to itself, loads JSON caches). To avoid polluting source/, we copy server.py int
 temp dir and import the COPY there, so all side-effect files land in the temp dir.
 Tests are deterministic — no network, no real downloads, no time/random dependence.
 """
-import importlib.util, os, shutil, sys, tempfile
+import importlib.util, os, shutil, sys, tempfile, types
 import pytest
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")
@@ -386,8 +386,8 @@ def tagging(srv, tmp_path, monkeypatch):
     return types.SimpleNamespace(
         write=write, started=started,
         status=lambda: client.get("/api/triage/status").get_json(),
-        tag_now=lambda: client.post("/api/triage/tag",
-                                    headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"}).get_json())
+        tag_now=lambda **body: client.post("/api/triage/tag", json=body,
+                                           headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"}).get_json())
 
 
 def test_a_pass_from_before_an_app_restart_still_shows(tagging):
@@ -415,3 +415,284 @@ def test_tag_now_shows_progress_straight_away(tagging):
     j = tagging.status()
     assert j["tagging"] is True and j["progress"]["phase"] == "looking"
     assert len(tagging.started) == 1
+
+
+# ── delete everything the filters show ──
+@pytest.fixture
+def bulk(srv, tmp_path, monkeypatch):
+    """A small library: two clips the checker flagged (one of them starred), one the user
+    flagged, one with nothing in it."""
+    import json, time
+    monkeypatch.setattr(srv, "_start_thumb_warmer", lambda: None)
+    srv.ML_DIR_APP.mkdir(exist_ok=True)
+    removed = tmp_path / "removed.json"
+    monkeypatch.setattr(srv, "REMOVED_FILE", removed)
+    monkeypatch.setattr(srv, "_removed_urls", set())
+    room = [10**12]
+    monkeypatch.setattr(srv, "_bin_room", lambda where: room[0], raising=False)
+    recycled = []
+
+    def recycle_many(paths):
+        recycled.extend(p.name for p in paths)
+        for p in paths:
+            p.unlink()
+        return True
+
+    monkeypatch.setattr(srv, "_recycle_many", recycle_many, raising=False)
+    index, made = {}, []
+
+    def clip(name, creator="bulkmaker", dick=True, source="model"):
+        p = srv.VIDEOS_ROOT / creator / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * 100)
+        pathlib_side = p.with_name(p.name + ".tags.json")
+        pathlib_side.write_text("{}", encoding="utf-8")
+        made.extend([p, pathlib_side])
+        index[f"{creator}/{name}"] = {"dick": {"present": dick, "source": source}}
+        srv.TAGS_INDEX_F.write_text(json.dumps({"items": index}), encoding="utf-8")
+        srv._tags_cache.update(mtime=-1.0, items={})
+        srv._rebuild_lib()
+        return p
+
+    clips = {
+        "guess": clip("aaa [AbCd1234-1].mp4"),
+        "star": clip("bbb.mp4"),
+        "mine": clip("ccc [ZzZz9999-1].mp4", source="user"),
+        "clean": clip("ddd [ZzZz9999-2].mp4", dick=False),
+    }
+    srv._set_saved("bulkmaker/bbb.mp4", True)
+    client = srv.app.test_client()
+    own = {"Origin": f"http://{srv.HOST}:{srv.PORT}"}
+
+    def preview(**filters):
+        return client.post("/api/triage/bulk_preview", json=filters, headers=own).get_json()
+
+    def delete(token, mode, confirm):
+        r = client.post("/api/triage/bulk_delete", headers=own,
+                        json={"token": token, "mode": mode, "confirm": confirm}).get_json()
+        for _ in range(200):
+            state = client.get("/api/triage/status").get_json().get("bulk")
+            if not r.get("ok") or not state["running"]:
+                break
+            time.sleep(0.02)
+        return r
+
+    yield types.SimpleNamespace(clips=clips, preview=preview, delete=delete, room=room,
+                                recycled=recycled, client=client, own=own,
+                                status=lambda: client.get("/api/triage/status").get_json()["bulk"],
+                                removed=lambda: set(srv._removed_urls))
+    for p in made:
+        p.unlink(missing_ok=True)
+    srv.SAVED_F.unlink(missing_ok=True)
+    srv.TAGS_INDEX_F.unlink(missing_ok=True)
+    srv._tags_cache.update(mtime=-1.0, items={})
+    srv._rebuild_lib()
+
+
+def test_preview_counts_what_the_filter_shows_and_keeps_saved_clips(bulk):
+    j = bulk.preview(dick="yes")
+    assert (j["count"], j["bytes"], j["mine"], j["guessed"], j["kept_saved"]) == (2, 200, 1, 1, 1)
+    assert bulk.preview(dick="yes", reviewed="yes")["count"] == 1      # only the user's own marks
+
+
+def test_without_a_filter_nothing_is_offered(bulk):
+    j = bulk.preview()
+    assert j["ok"] is False and "filter" in j["error"]
+
+
+def test_the_number_must_be_typed_back(bulk):
+    j = bulk.preview(dick="yes")
+    assert bulk.delete(j["token"], "recycle", 999)["ok"] is False
+    assert bulk.delete("made-up", "recycle", 2)["ok"] is False
+    assert all(p.exists() for p in bulk.clips.values())
+
+
+def test_recycle_is_refused_when_the_bin_cannot_hold_it_all(bulk):
+    bulk.room[0] = 150                                 # two clips are 200 bytes
+    j = bulk.preview(dick="yes")
+    assert j["bin_fits"] is False
+    r = bulk.delete(j["token"], "recycle", 2)
+    assert r["ok"] is False and "Recycle Bin" in r["error"]
+    assert all(p.exists() for p in bulk.clips.values()) and bulk.recycled == []
+
+
+def test_deleting_takes_the_matching_clips_and_nothing_else(bulk, srv):
+    j = bulk.preview(dick="yes")
+    assert bulk.delete(j["token"], "recycle", 2)["ok"] is True
+    c = bulk.clips
+    assert not c["guess"].exists() and not c["mine"].exists()
+    assert c["star"].exists() and c["clean"].exists()
+    assert len(bulk.recycled) == 4                     # the two videos and their tag files
+    state = bulk.status()
+    assert (state["total"], state["deleted"], state["failed"]) == (2, 2, 0)
+    assert sorted(srv._load_tags_index()) == ["bulkmaker/bbb.mp4", "bulkmaker/ddd [ZzZz9999-2].mp4"]
+
+
+def test_a_post_with_nothing_left_is_not_downloaded_again(bulk):
+    j = bulk.preview(dick="yes")
+    bulk.delete(j["token"], "permanent", 2)
+    assert not bulk.clips["guess"].exists() and bulk.recycled == []
+    # ZzZz9999 still has a clip on disk, so it stays eligible
+    assert bulk.removed() == {"https://www.erome.com/a/AbCd1234"}
+
+
+def test_bulk_endpoints_refuse_other_sites(bulk):
+    for route in ("/api/triage/bulk_preview", "/api/triage/bulk_delete"):
+        assert bulk.client.post(route, json={"dick": "yes"}, headers=EVIL).status_code == 403
+
+
+def test_a_creator_too_big_for_the_bin_is_not_silently_wiped(bulk):
+    bulk.room[0] = 150
+    j = bulk.client.post("/api/triage/delete_creator", json={"creator": "bulkmaker"},
+                         headers=bulk.own).get_json()
+    assert j["ok"] is False and "Recycle Bin" in j["error"]
+    assert bulk.clips["guess"].exists()
+
+
+def test_a_recheck_can_be_started_from_the_app(tagging):
+    assert tagging.tag_now(recheck=True)["ok"] is True
+    assert "--recheck" in tagging.started[0][0]
+    assert tagging.status()["progress"]["mode"] == "recheck"
+
+
+def test_an_ordinary_pass_does_not_recheck(tagging):
+    tagging.tag_now()
+    assert "--recheck" not in tagging.started[0][0]
+
+
+# ── found by an independent review of the delete code ──
+def test_a_folder_name_is_never_deleted_as_if_it_were_a_clip(bulk, srv):
+    for rel in ("", ".", "bulkmaker"):
+        j = bulk.client.post("/api/triage/delete", json={"rels": [rel]}, headers=bulk.own).get_json()
+        assert j["deleted"] == []
+    assert all(p.exists() for p in bulk.clips.values()) and bulk.recycled == []
+
+
+def test_a_different_file_at_the_same_path_is_left_alone(bulk):
+    j = bulk.preview(dick="yes")
+    bulk.clips["guess"].write_bytes(b"a new download" * 20)
+    bulk.delete(j["token"], "permanent", 2)
+    assert bulk.clips["guess"].exists() and not bulk.clips["mine"].exists()
+    assert (bulk.status()["deleted"], bulk.status()["failed"]) == (1, 1)
+
+
+def test_a_clip_saved_after_the_preview_is_kept(bulk, srv):
+    j = bulk.preview(dick="yes")
+    srv._set_saved("bulkmaker/ccc [ZzZz9999-1].mp4", True)
+    bulk.delete(j["token"], "permanent", 2)
+    assert bulk.clips["mine"].exists() and not bulk.clips["guess"].exists()
+    assert (bulk.status()["deleted"], bulk.status()["kept"]) == (1, 1)
+
+
+def test_the_bin_check_counts_the_tag_files_too(bulk):
+    bulk.room[0] = 201                         # the videos are 200 bytes, with tag files 204
+    assert bulk.preview(dick="yes")["bin_fits"] is False
+
+
+def test_recycling_stops_if_the_bin_fills_up_on_the_way(bulk, srv, monkeypatch):
+    monkeypatch.setattr(srv, "_BULK_CHUNK", 1)
+    j = bulk.preview(dick="yes")
+    rooms = iter([10**9, 10**9, 0])            # at confirm, first batch, second batch
+    monkeypatch.setattr(srv, "_bin_room", lambda where: next(rooms, 0))
+    bulk.delete(j["token"], "recycle", 2)
+    assert (bulk.status()["deleted"], bulk.status()["failed"]) == (1, 1)
+    assert sum(p.exists() for p in (bulk.clips["guess"], bulk.clips["mine"])) == 1
+
+
+def test_a_retry_does_not_take_a_file_that_reappeared(bulk, srv, monkeypatch):
+    def half_done(paths):
+        for p in paths:
+            p.unlink()
+        paths[0].write_bytes(b"downloaded again" * 20)
+        return False
+    monkeypatch.setattr(srv, "_recycle_many", half_done)
+    monkeypatch.setattr(srv, "_recycle", lambda p: p.unlink() or True)
+    j = bulk.preview(dick="yes")
+    bulk.delete(j["token"], "recycle", 2)
+    assert bulk.status()["failed"] == 1
+    assert sum(p.exists() for p in (bulk.clips["guess"], bulk.clips["mine"])) == 1
+
+
+def test_a_video_that_will_not_delete_keeps_its_tag_file(bulk, srv, monkeypatch):
+    locked = bulk.clips["guess"]
+    real = srv._destroy
+
+    def destroy(path):
+        if path.name == locked.name:
+            raise PermissionError("in use")
+        real(path)
+
+    monkeypatch.setattr(srv, "_destroy", destroy)
+    j = bulk.preview(dick="yes")
+    bulk.delete(j["token"], "permanent", 2)
+    assert locked.exists() and locked.with_name(locked.name + ".tags.json").exists()
+    assert f"bulkmaker/{locked.name}" in srv._load_tags_index()
+
+
+def test_a_file_that_cannot_be_looked_at_is_not_counted_as_deleted(bulk, srv, monkeypatch):
+    j = bulk.preview(dick="yes")
+    real = srv._stamp
+    monkeypatch.setattr(srv, "_stamp", lambda p: None if p.name.startswith("aaa") else real(p))
+    bulk.delete(j["token"], "permanent", 2)
+    assert (bulk.status()["deleted"], bulk.status()["failed"]) == (1, 1)
+    assert "bulkmaker/aaa [AbCd1234-1].mp4" in srv._load_tags_index()
+
+
+def test_a_search_that_matches_every_video_is_not_a_filter(bulk):
+    j = bulk.preview(q=".mp4")
+    assert j["ok"] is False and "every video" in j["error"]
+
+
+def test_a_failure_while_tidying_up_does_not_wedge_the_next_delete(bulk, srv, monkeypatch):
+    def broken(rels):
+        raise OSError("disk full")
+    monkeypatch.setattr(srv, "_forget_emptied_posts", broken)
+    j = bulk.preview(dick="yes")
+    bulk.delete(j["token"], "permanent", 2)
+    assert bulk.status()["running"] is False
+
+
+# ── second review pass ──
+def test_a_recycle_that_windows_cancelled_is_not_reported_as_deleted(bulk, srv, monkeypatch):
+    monkeypatch.setattr(srv, "_recycle_many", lambda paths: True)     # "fine", but nothing went
+    monkeypatch.setattr(srv.time, "sleep", lambda s: None)
+    rel = "bulkmaker/ddd [ZzZz9999-2].mp4"
+    j = bulk.client.post("/api/triage/delete", json={"rels": [rel]}, headers=bulk.own).get_json()
+    assert (j["deleted"], j["failed"]) == ([], [rel])
+    assert rel in srv._load_tags_index() and bulk.clips["clean"].exists()
+
+
+def test_a_file_already_missing_is_not_treated_as_our_deletion(bulk):
+    j = bulk.preview(dick="yes")
+    bulk.clips["guess"].unlink()
+    bulk.delete(j["token"], "permanent", 2)
+    state = bulk.status()
+    assert (state["deleted"], state["missing"], state["failed"]) == (1, 1, 0)
+    assert bulk.removed() == set()
+
+
+def test_saved_clips_are_not_also_counted_as_failures(bulk, srv, monkeypatch):
+    j = bulk.preview(dick="yes")
+    srv._set_saved("bulkmaker/ccc [ZzZz9999-1].mp4", True)
+    rooms = iter([10**9, 0])
+    monkeypatch.setattr(srv, "_bin_room", lambda where: next(rooms, 0))
+    bulk.delete(j["token"], "recycle", 2)
+    state = bulk.status()
+    assert (state["deleted"], state["kept"], state["failed"]) == (0, 1, 1)
+
+
+def test_a_clip_cannot_be_saved_while_it_is_being_deleted(bulk, srv, monkeypatch):
+    answers = []
+
+    def save_during(paths):
+        if not answers:
+            answers.append(bulk.client.post("/api/triage/save", headers=bulk.own, json={
+                "rel": "bulkmaker/ccc [ZzZz9999-1].mp4", "saved": True}).get_json())
+        for p in paths:
+            p.unlink()
+        return True
+
+    monkeypatch.setattr(srv, "_recycle_many", save_during)
+    j = bulk.preview(dick="yes")
+    bulk.delete(j["token"], "recycle", 2)
+    assert answers[0]["ok"] is False and "being deleted" in answers[0]["error"]

@@ -27,10 +27,10 @@ class Progress:
     A timer thread does the writing: it doubles as a heartbeat, and keeps the numbers
     moving while the main thread is busy rebuilding the index."""
 
-    def __init__(self):
+    def __init__(self, mode: str = "new"):
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._state = {"phase": "looking", "total": 0, "done": 0, "flagged": 0,
+        self._state = {"phase": "looking", "mode": mode, "total": 0, "done": 0, "flagged": 0,
                        "failed": 0, "recent": [], "started": time.time()}
         self._thread = threading.Thread(target=self._beat, daemon=True)
 
@@ -92,11 +92,19 @@ def _worker(path_str: str, frames: int, force: bool = False):
         return (path_str, False, False, 0.0, False)
 
 
-def _worth_redoing(path, encoder: str) -> bool:
+def _current_checker() -> str:
+    """What the tagger writes as "model" for the checker as it is now."""
+    metrics = paths.load_json(paths.METRICS_FILE, {}) or {}
+    if metrics.get("encoder") and metrics.get("trained_at"):
+        return f"{metrics['encoder']}+logreg@{metrics['trained_at']}"
+    return ""
+
+
+def _worth_redoing(path, checker: str) -> bool:
     """An old answer a newer checker may change: something was found in the clip, or its
     length couldn't be read so only the start was looked at. Never one of the user's picks."""
     tag = paths.load_json(path.with_name(path.name + ".tags.json"), None)
-    if not tag or tag.get("user_label") or str(tag.get("model")).startswith(encoder + "+"):
+    if not tag or tag.get("user_label") or (checker and tag.get("model") == checker):
         return False
     dick = tag.get("dick") or {}
     return bool(dick.get("source") == "model" or dick.get("present")
@@ -105,18 +113,16 @@ def _worth_redoing(path, encoder: str) -> bool:
 
 
 def _collect(folder, recheck: bool = False):
-    if recheck:
-        import embed
-        encoder = embed.current()
+    checker = _current_checker() if recheck else ""
     vids = []
     for p in paths.iter_media(folder):
-        if paths.is_video(p) and (_worth_redoing(p, encoder) if recheck else _needs_tag(p)):
+        if paths.is_video(p) and (_worth_redoing(p, checker) if recheck else _needs_tag(p)):
             vids.append(str(p))
     return vids
 
 
 def run_once(folder, workers, frames, recheck=False):
-    with Progress() as progress:
+    with Progress("recheck" if recheck else "new") as progress:
         return _run(folder, workers, frames, progress, recheck)
 
 

@@ -9,10 +9,27 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Delete everything the filters show
+- With a filter on (dick yes or no, a creator, a search, or the new **Marked by me**), a button
+  deletes every clip it shows, to the Recycle Bin or for good. It lists what is in the batch and
+  asks for the number to be typed back. Saved clips are always kept.
+- The Recycle Bin is only offered when the whole batch fits in it: Windows destroys what doesn't.
+  Deleting a creator folder or a selection now checks this too.
+- Only the files that were listed are deleted: one that changed or was saved since is left.
+- A post whose every clip was deleted this way is not fetched again by the profile scans.
+- A delete can no longer take a whole folder when given a folder name, and a cancelled Recycle
+  Bin operation is no longer reported as done.
+
+### Correct the checker while it works
+- Click a video in the tagging panel to watch it, or mark it Real, Toy or None under it. The
+  panel holds still while you point at it and remembers the last 60.
+- **Re-check** button: runs the newest checker over older answers it may change.
+
 ### Re-checking old answers
 - `python ml/tag_folder.py --recheck` redoes the answers a newer checker may change: clips
   where something had been found, or whose length could not be read. Your own picks are never
-  overwritten, and it carries on where it left off if stopped.
+  overwritten, and it carries on where it left off if stopped. After the checker has been
+  retrained, answers from the earlier version are redone too.
 
 ### A second detector for what the first one misses
 - When NudeNet finds no male genitalia in any frame, EraX-NSFW gets a look, and needs a find

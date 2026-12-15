@@ -392,9 +392,32 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  #libFace .taghead .btn{margin-left:auto;padding:3px 10px;font-size:12px}
  .tagbar{height:8px;border-radius:5px;background:var(--inset);overflow:hidden}
  .tagbar i{display:block;height:100%;width:0;background:var(--accent);transition:width .6s}
- #tagRecent{display:flex;gap:8px;overflow-x:auto}
+ #tagRecent{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px}
  .tagtile{flex:0 0 150px;min-width:0;font-size:11px;color:var(--faint)}
- .tagtile .tagimg{position:relative;height:84px;border-radius:9px;overflow:hidden;background:#000}
+ .tagtile .tagimg{position:relative;display:block;width:100%;height:84px;border-radius:9px;overflow:hidden;background:#000;
+   border:0;padding:0;cursor:pointer}
+ .tagfix{display:flex;gap:4px;margin-top:4px}
+ #libFace .tagfix button{flex:1;padding:3px 0;font-size:11px;border-radius:7px;cursor:pointer;font-family:inherit;
+   background:#29233b;color:var(--dim);border:1px solid #403755}
+ #libFace .tagfix button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);border-color:transparent}
+ .lvbdg.you{background:var(--accent);color:var(--on-accent)}
+ #bulkBar{margin:10px 18px 0;padding:9px 12px;background:var(--surface);border:1px solid var(--border);border-radius:12px;
+   font-size:13px;color:var(--text)}
+ #bulkBar[hidden]{display:none}
+ #bulkDlg{background:var(--surface);color:var(--text);border:1px solid var(--border-hi);border-radius:16px;padding:18px 20px;
+   max-width:460px;width:calc(100% - 40px);font-size:13px;margin:auto}
+ #bulkDlg::backdrop{background:rgba(0,0,0,.65)}
+ #bulkDlg h3{font-size:16px;margin:0 0 8px}
+ #bulkDlg ul{margin:0 0 12px;padding-left:18px;color:var(--dim);line-height:1.5}
+ #bulkDlg fieldset{border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:0 0 12px}
+ #bulkDlg fieldset label{display:block;padding:4px 0;cursor:pointer}
+ #libFace #bulkDlg input#bulkConfirm{width:110px;margin-left:8px}
+ #bulkBinNote{color:#ffdf9c;font-size:12px}
+ .bulkBtns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
+ #bulkDlg button{background:#29233b;color:var(--text);border:1px solid #403755;border-radius:10px;padding:7px 14px;
+   font-weight:600;cursor:pointer;font-family:inherit}
+ #bulkDlg button#bulkGo{background:#7a1c32;border-color:#a32b47}
+ #bulkDlg button:disabled{opacity:.45;cursor:default}
  .tagtile img{width:100%;height:100%;object-fit:cover;display:block}
  .tagtile .lvbadges{position:absolute;left:4px;top:4px;display:flex;gap:4px;flex-wrap:wrap}
  .tagtile .tagnm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}
@@ -485,6 +508,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <select id="triTagged" onchange="triLoad(true)">
       <option value="any">All</option>
       <option value="mine_no">🆕 Not taught by me</option>
+      <option value="mine_yes">✔ Marked by me</option>
       <option value="yes">Checked</option>
       <option value="no">Not checked</option>
     </select>
@@ -496,15 +520,33 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
       <option value="name">Name</option>
     </select>
     <button class="btn go" id="triTagBtn" onclick="triStartTag()">⚙ Tag now</button>
+    <button class="btn" id="triRecheckBtn" onclick="triRecheck()" title="Run the newest checker over older answers it may change. Your own marks are left alone.">↻ Re-check</button>
     <button class="btn" id="triLearnBtn" onclick="triLearnNow()" title="Turn your real/dildo/none picks into training data and retrain the checker now">🧠 Train from my picks</button>
     <span class="sum" id="triLearn" style="margin-left:0;color:#b9a9e8"></span>
     <button class="btn" id="triSelBtn" style="display:none;background:#3a1620;color:#ff9db0;border-color:#5a2230"
             onclick="triDeleteSelected()">🗑 Delete selected (<span id="triSelN">0</span>)</button>
     <button class="btn" id="triClrBtn" style="display:none" onclick="triClearSel()">clear</button>
+    <button class="btn" id="triBulkBtn" style="display:none;background:#4a1020;color:#ff9db0;border-color:#6a1a2e"
+            onclick="triBulkOpen()">🗑 Delete all shown…</button>
     <button class="btn" id="triDelCreatorBtn" style="display:none;background:#4a1020;color:#ff9db0;border-color:#6a1a2e"
             onclick="triDeleteCreator()">🗑 Delete whole folder</button>
     <span class="sum" id="triSum">…</span>
   </div>
+  <div id="bulkBar" hidden role="status"></div>
+  <dialog id="bulkDlg" aria-labelledby="bulkTitle">
+    <h3 id="bulkTitle"></h3>
+    <ul id="bulkFacts"></ul>
+    <fieldset>
+      <label><input type="radio" name="bulkMode" value="recycle" onchange="triBulkCheck()"> Move to the Recycle Bin (can be undone)</label>
+      <div id="bulkBinNote"></div>
+      <label><input type="radio" name="bulkMode" value="permanent" onchange="triBulkCheck()"> Delete permanently (cannot be undone)</label>
+    </fieldset>
+    <label>Type <b id="bulkNum"></b> to confirm<input id="bulkConfirm" inputmode="numeric" autocomplete="off" oninput="triBulkCheck()"></label>
+    <div class="bulkBtns">
+      <button type="button" onclick="document.getElementById('bulkDlg').close()">Cancel</button>
+      <button type="button" id="bulkGo" disabled onclick="triBulkGo()">Delete</button>
+    </div>
+  </dialog>
   <div id="tagPanel" hidden>
     <div class="taghead">
       <b id="tagTitle" role="status"></b><span id="tagCount"></span>
@@ -1454,6 +1496,7 @@ function _triFilterParams(){
   p.set('dick',document.getElementById('triDick').value);
   const tg=document.getElementById('triTagged').value;
   if(tg==='mine_no'){ p.set('reviewed','no'); p.set('tagged','any'); }   // hide clips I've taught
+  else if(tg==='mine_yes'){ p.set('reviewed','yes'); p.set('tagged','any'); }
   else p.set('tagged',tg);
   p.set('sort',document.getElementById('triSort').value);
   if(_tri.savedOnly)p.set('saved','yes');
@@ -1482,6 +1525,7 @@ async function triRefreshSummary(){
     const j=await r.json();
     if(j.indexing)return;   // triLoad's own faster poll owns the indexing-in-progress state
     _tri.total=j.total;
+    _bulkBtn();
     const s=j.summary||{};
     document.getElementById('triSum').textContent=
       `${s.videos||0} videos · ${s.tagged||0} checked · ${s.dick||0} with a dick · showing ${_tri.items.length}/${_tri.total}`;
@@ -1500,6 +1544,7 @@ async function triLoad(reset){
     const cs=document.getElementById('triCreator');
     if(cs.options.length<=1 && j.creators){for(const c of j.creators){const o=document.createElement('option');o.value=c;o.textContent=c;cs.appendChild(o);}}
     _tri.total=j.total;
+    _bulkBtn();
     let cur=null;
     if(reset){ cur=_tri.pv>=0?_tri.items[_tri.pv]:null; _tri.items=[]; }
     const start=_tri.items.length;
@@ -1935,6 +1980,8 @@ function pvLabel(label){
       if(!j.ok&&typeof toast==='function')toast('⚠ '+(j.error||'label not saved'));
       else triStatus();   // refresh the "N taught" counter once it's actually recorded
     }).catch(()=>{if(typeof toast==='function')toast('⚠ label not saved (server busy?)');});
+  _tagNoteMine(rel,label);
+  if(it.fromStrip){ if(typeof toast==='function')toast('🧠 Marked: '+label); triClose(); return; }
   if(typeof toast==='function')toast('🧠 Taught: '+label+' — hidden, next up');
   // …then HIDE this clip from the feed and advance to the next, so the review feed is always
   // fresh un-reviewed clips (no scrolling back). The file is kept — only removed from this view.
@@ -1958,6 +2005,7 @@ function triClose(){
   _pvRelease(); _pvDropSheet();
   if(_tri.player){ _tri.player.dispose(); _tri.player=null; }
   _pvView('video');
+  _tri.items=_tri.items.filter(x=>!x.fromStrip);
   _tri.pv=-1; _triMarkActive();
 }
 async function pvNav(dir){
@@ -2006,7 +2054,8 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='3'){e.preventDefault();pvLabel('none');}
 });
 // ── Live view of a tagging pass ──
-const _tag={hidden:null, started:null, sumAt:0};
+const _tag={hidden:null, started:null, sumAt:0, pass:null, seen:[], mine:new Map()};
+const TAG_KEPT=60;
 function tagHide(){ _tag.hidden=_tag.started; document.getElementById('tagPanel').hidden=true; }
 function tagShow(p){
   const box=document.getElementById('tagPanel');
@@ -2014,41 +2063,90 @@ function tagShow(p){
   if(!p||p.started===_tag.hidden){box.hidden=true;return;}
   box.hidden=false;
   const n=v=>(v||0).toLocaleString();
+  const again=p.mode==='recheck';
   const pct=p.phase==='done'?100:(p.total?Math.floor(100*p.done/p.total):0);
-  const title={looking:'Looking for videos that haven’t been checked…',
-               tagging:'Tagging your videos…',
+  const title={looking:again?'Looking for old answers to check again…':'Looking for videos that haven’t been checked…',
+               tagging:again?'Checking old answers again…':'Tagging your videos…',
                finishing:'Updating the list…',
-               done:p.total?'Tagging finished':'Every video is already checked',
+               done:p.total?(again?'Re-check finished':'Tagging finished'):(again?'No old answers need another look':'Every video is already checked'),
                stopped:'Tagging stopped early. Press Tag now to carry on.'}[p.phase]||'';
   const t=document.getElementById('tagTitle');
   if(t.textContent!==title)t.textContent=title;       // don't re-announce every poll
   document.getElementById('tagCount').textContent=p.total
-    ?`${n(p.done)} of ${n(p.total)} new videos (${pct}%) · ${n(p.flagged)} with a dick`+(p.failed?` · ${n(p.failed)} unreadable`:'')
+    ?`${n(p.done)} of ${n(p.total)} ${again?'old answers':'new videos'} (${pct}%) · ${n(p.flagged)} with a dick`+(p.failed?` · ${n(p.failed)} unreadable`:'')
     :'';
   document.getElementById('tagFill').style.width=pct+'%';
   document.getElementById('tagBar').setAttribute('aria-valuenow',pct);
-  _tagTiles(p.recent||[]);
+  _tagTiles(p.started,p.recent||[]);
 }
-// Newest first. Tiles are kept between polls so their thumbnails don't flicker.
-function _tagTiles(recent){
+// Newest first, and remembered, so a clip can still be corrected after it has scrolled past.
+function _tagTiles(started,recent){
+  if(_tag.pass!==started){_tag.pass=started;_tag.seen=[];}
+  const known=new Set(_tag.seen.map(r=>r.rel));
+  _tag.seen=recent.filter(r=>!known.has(r.rel)).concat(_tag.seen).slice(0,TAG_KEPT);
   const row=document.getElementById('tagRecent');
+  // don't shuffle the tiles while someone is aiming at one
+  if(row.matches(':hover')||row.contains(document.activeElement))return;
   const have=new Map([...row.children].map(el=>[el.dataset.rel,el]));
-  recent.forEach((r,i)=>{
-    const it={rel:r.rel,tagged:true,dick:{present:r.dick,score:r.score},dildo:{present:r.dildo}};
+  _tag.seen.forEach((r,i)=>{
     let el=have.get(r.rel);
-    if(!el){
-      el=document.createElement('div');el.className='tagtile';el.dataset.rel=r.rel;
-      const url='/thumb/'+_encRel(r.rel);
-      el.innerHTML=`<div class="tagimg"><img alt="" data-turl="${url}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)"><div class="lvbadges">${_badges(it)}</div></div><div class="tagnm"></div>`;
-      el.querySelector('img').src=url;
-      el.querySelector('.tagnm').textContent=r.rel.split('/').pop();
-      el.title=r.rel;
-      _tagMarkCard(it);
-    }
+    if(!el){el=_tagTile(r.rel);_tagMarkCard(_tagItem(r.rel));}
     have.delete(r.rel);
     if(row.children[i]!==el)row.insertBefore(el,row.children[i]||null);
+    _tagPaint(r.rel,el);
   });
   have.forEach(el=>el.remove());
+}
+function _tagTile(rel){
+  const el=document.createElement('div');el.className='tagtile';el.dataset.rel=rel;el.title=rel;
+  const url='/thumb/'+_encRel(rel), name=rel.split('/').pop();
+  el.innerHTML=`<button type="button" class="tagimg"><img alt="" data-turl="${url}" data-try="0" onload="this.style.opacity=1" onerror="_thumbRetry(this)"><span class="lvbadges"></span></button><div class="tagnm"></div>
+    <div class="tagfix"><button type="button" data-l="real">✓ Real</button><button type="button" data-l="dildo">Toy</button><button type="button" data-l="none">✗ None</button></div>`;
+  el.querySelector('img').src=url;
+  el.querySelector('.tagnm').textContent=name;
+  const watch=el.querySelector('.tagimg');
+  watch.setAttribute('aria-label','Watch '+name);
+  watch.onclick=()=>{watch.blur();tagWatch(rel);};
+  el.querySelectorAll('.tagfix button').forEach(b=>b.onclick=()=>{b.blur();tagFix(rel,b.dataset.l);});
+  return el;
+}
+// What a tile says about its clip: your mark if you've made one, else the checker's.
+function _tagItem(rel){
+  const mine=_tag.mine.get(rel), r=_tag.seen.find(x=>x.rel===rel)||{};
+  if(mine)return {rel,tagged:true,mine,dick:{present:mine==='real',score:1,source:'user'},dildo:{present:mine==='dildo',source:'user'}};
+  return {rel,tagged:true,dick:{present:r.dick,score:r.score},dildo:{present:r.dildo}};
+}
+function _tagPaint(rel,el){
+  el=el||[...document.getElementById('tagRecent').children].find(x=>x.dataset.rel===rel);
+  if(!el)return;
+  const it=_tagItem(rel);
+  const html=(it.mine?'<span class="lvbdg you">YOU</span>':'')+_badges(it);
+  const box=el.querySelector('.lvbadges');if(box.innerHTML!==html)box.innerHTML=html;
+  el.querySelectorAll('.tagfix button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.l===it.mine));
+}
+function _tagNoteMine(rel,label){
+  _tag.mine.set(rel,label);
+  _tagPaint(rel);
+  _tagMarkCard(_tagItem(rel));
+}
+async function tagFix(rel,label){
+  try{
+    const r=await fetch('/api/triage/label',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel,label})});
+    const j=await r.json();
+    if(!j.ok){if(typeof toast==='function')toast('⚠ '+(j.error||'not saved'));return;}
+    _tagNoteMine(rel,label);
+    if(typeof toast==='function')toast('🧠 Marked: '+label);
+  }catch(e){if(typeof toast==='function')toast('⚠ not saved (server busy?)');}
+}
+// Play a clip from the strip. If it isn't in the list, borrow a slot until the player closes.
+function tagWatch(rel){
+  let i=_tri.items.findIndex(x=>x.rel===rel);
+  if(i<0){
+    _tri.items=_tri.items.filter(x=>!x.fromStrip);
+    i=Math.max(0,Math.min(_tri.pv,_tri.items.length));
+    _tri.items.splice(i,0,Object.assign(_tagItem(rel),{creator:rel.includes('/')?rel.split('/')[0]:'',fromStrip:true}));
+  }
+  triPreview(i);
 }
 // A clip already on screen swaps "not checked" for its verdict.
 function _tagMarkCard(it){
@@ -2057,10 +2155,92 @@ function _tagMarkCard(it){
   const badges=document.querySelector(`#libGrid .vcard[data-rel="${CSS.escape(it.rel)}"] .lvbadges`);
   if(badges)badges.innerHTML=_badges(it);
 }
-async function triStartTag(){
+function triRecheck(){
+  if(confirm('Run the newest checker over older answers it may change?\n\nThis can take hours. Your own marks are left alone.'))triStartTag(true);
+}
+// ── Delete everything the filters show ──
+let _bulk={token:null,count:0,running:false};
+function _bulkBtn(){
+  const b=document.getElementById('triBulkBtn'), f=_triFilterParams();
+  const narrowed=f.get('q')||f.get('creator')||['yes','no'].includes(f.get('dick'))||f.get('reviewed')==='yes';
+  const on=narrowed&&_tri.total>0&&!_tri.savedOnly;
+  b.style.display=on?'':'none';
+  if(on)b.textContent=`🗑 Delete all ${_tri.total.toLocaleString()} shown…`;
+}
+function _bulkFilterText(){
+  const pick=id=>{const s=document.getElementById(id);return s.selectedIndex>0?s.options[s.selectedIndex].text:'';};
+  const q=document.getElementById('triQ').value.trim();
+  return [pick('triCreator'),pick('triDick'),pick('triTagged'),q&&`search “${q}”`].filter(Boolean).join(' · ');
+}
+async function triBulkOpen(){
+  let j;
+  const asked=_triFilterParams().toString(), shown=_bulkFilterText();
+  const button=document.getElementById('triBulkBtn');
+  button.disabled=true;button.textContent='Counting…';
+  try{
+    const r=await fetch('/api/triage/bulk_preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new URLSearchParams(asked)))});
+    j=await r.json();
+  }catch(e){j={ok:false,error:'server busy, try again'};}
+  button.disabled=false;_bulkBtn();
+  if(!j.ok){if(typeof toast==='function')toast('⚠ '+(j.error||'failed'));return;}
+  if(asked!==_triFilterParams().toString()){if(typeof toast==='function')toast('The filters changed. Press delete again.');return;}
+  if(!j.count){if(typeof toast==='function')toast('Nothing to delete: saved clips are always kept');return;}
+  const n=v=>(v||0).toLocaleString(), size=b=>b>=1073741824?(b/1073741824).toFixed(1)+' GB':Math.round(b/1048576)+' MB';
+  _bulk.token=j.token;_bulk.count=j.count;
+  document.getElementById('bulkTitle').textContent=`Delete ${n(j.count)} videos (${size(j.bytes)})?`;
+  const facts=[
+    `Filter: ${shown}`,
+    `${n(j.mine)} you marked yourself`,
+    j.guessed&&`${n(j.guessed)} are only the checker’s guess, and it gets about 1 in 4 wrong`,
+    j.unchecked&&`${n(j.unchecked)} have not been checked at all`,
+    j.kept_saved&&`${n(j.kept_saved)} saved clips are kept`,
+    j.not_learned&&`${n(j.not_learned)} of your marks haven’t been learned from yet; deleting them now loses that`,
+  ].filter(Boolean);
+  document.getElementById('bulkFacts').replaceChildren(...facts.map(f=>{const li=document.createElement('li');li.textContent=f;return li;}));
+  const [bin,perm]=document.querySelectorAll('input[name=bulkMode]');
+  bin.disabled=!j.bin_fits;bin.checked=j.bin_fits;perm.checked=false;
+  document.getElementById('bulkBinNote').textContent=j.bin_fits?''
+    :(j.bin_room==null?'Couldn’t check the Recycle Bin, so it is switched off.'
+      :`Too big: your Recycle Bin can only take ${size(j.bin_room)} more, and Windows would wipe the rest for good. Narrow the filter to delete in smaller lots, or delete permanently.`);
+  document.getElementById('bulkNum').textContent=j.count;
+  document.getElementById('bulkConfirm').value='';
+  triBulkCheck();
+  if(document.body.classList.contains('pv-open'))triClose();
+  document.getElementById('bulkDlg').showModal();
+}
+function triBulkCheck(){
+  const mode=document.querySelector('input[name=bulkMode]:checked');
+  document.getElementById('bulkGo').disabled=!(mode&&document.getElementById('bulkConfirm').value.trim()===String(_bulk.count));
+}
+async function triBulkGo(){
+  const mode=document.querySelector('input[name=bulkMode]:checked').value;
+  document.getElementById('bulkGo').disabled=true;
+  try{
+    const r=await fetch('/api/triage/bulk_delete',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({token:_bulk.token,mode,confirm:document.getElementById('bulkConfirm').value})});
+    const j=await r.json();
+    if(j.ok)_bulk.running=true;
+    else if(typeof toast==='function')toast('⚠ '+(j.error||'failed'));
+  }catch(e){_bulk.running=true;if(typeof toast==='function')toast('⚠ No answer from the app. Watch the bar to see if it started.');}
+  document.getElementById('bulkDlg').close();
+  triStatus();
+}
+function bulkShow(s){
+  const bar=document.getElementById('bulkBar');
+  if(!s){bar.hidden=true;return;}
+  const n=v=>(v||0).toLocaleString(), where=s.mode==='recycle'?'to the Recycle Bin':'permanently';
+  bar.hidden=false;
+  bar.textContent=s.running?`🗑 Deleting ${where}: ${n(s.deleted+s.failed)} of ${n(s.total)}…`
+    :`🗑 Deleted ${n(s.deleted)} videos ${where}`+(s.failed?` · ${n(s.failed)} couldn’t be deleted or had changed, and are still there`:'')
+      +(s.kept?` · ${n(s.kept)} kept because you saved them`:'')
+      +(s.missing?` · ${n(s.missing)} were already gone`:'');
+  if(s.running)_bulk.running=true;
+  else if(_bulk.running){_bulk.running=false;triClearSel();triLoad(true);}
+}
+async function triStartTag(recheck){
   _tag.hidden=null;
   const b=document.getElementById('triTagBtn');
-  try{const r=await fetch('/api/triage/tag',{method:'POST'});const j=await r.json();
+  try{const r=await fetch('/api/triage/tag',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recheck:!!recheck})});const j=await r.json();
     if(typeof toast==='function')toast(j.ok?('⚙ '+(j.message||'tagging started')):('⚠ '+(j.error||'failed')));
   }catch(e){}
   triStatus();
@@ -2072,7 +2252,8 @@ async function triStatus(){
     const r=await fetch('/api/triage/status');const j=await r.json();
     const b=document.getElementById('triTagBtn');
     tagShow(j.progress);
-    tagging=j.tagging;
+    bulkShow(j.bulk);
+    tagging=j.tagging||!!(j.bulk&&j.bulk.running);
     if(j.tagging){b.textContent='⚙ Tagging…';b.disabled=false;}
     else{b.textContent=j.model?'⚙ Tag now':'⚙ Tag now (presence only)';}
     const le=document.getElementById('triLearn');

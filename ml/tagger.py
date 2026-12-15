@@ -57,6 +57,9 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
         if existing:
             return existing
 
+    if not path.exists():
+        raise FileNotFoundError(path)       # deleted since the list was made
+
     model = _model()
     labels: dict[str, float] = {}
     crops = []  # (PIL image, det)
@@ -136,6 +139,8 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
     }
     if finder:
         tag["finder"] = finder      # which detector found what the checker judged
+    if not path.exists():
+        raise FileNotFoundError(path)       # deleted while it was being looked at
     # tagging again must not undo a pick the user made, even one made while this ran
     current = paths.load_json(side, None) if side.exists() else None
     if current and current.get("user_label"):

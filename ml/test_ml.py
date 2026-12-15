@@ -481,6 +481,8 @@ def test_a_recheck_picks_only_the_answers_worth_redoing(library, monkeypatch):
     embed = types.ModuleType("embed")
     embed.current = lambda: "newer"
     monkeypatch.setitem(sys.modules, "embed", embed)
+    monkeypatch.setattr(paths, "METRICS_FILE", library.videos.parent / "metrics.json")
+    paths.METRICS_FILE.write_text(json.dumps({"encoder": "newer", "trained_at": 2}), encoding="utf-8")
     cases = {
         "judged-by-old-checker.mp4": {"model": "older+logreg@1", "dick": {"present": False, "source": "model"}},
         "guessed-before-any-checker.mp4": {"dick": {"present": True, "source": "nudenet"}},
@@ -489,13 +491,15 @@ def test_a_recheck_picks_only_the_answers_worth_redoing(library, monkeypatch):
         "nothing-there.mp4": {},
         "my-own-pick.mp4": {"user_label": "real", "dick": {"present": True, "source": "user"}},
         "already-new.mp4": {"model": "newer+logreg@2", "dick": {"present": True, "source": "model"}},
+        "judged-before-the-last-retrain.mp4": {"model": "newer+logreg@1",
+                                               "dick": {"present": False, "source": "model"}},
     }
     for name, values in cases.items():
         _old_tag(library.clip(name), **values)
     library.clip("never-tagged.mp4")
     picked = sorted(pathlib.Path(p).name for p in tag_folder._collect(library.videos, recheck=True))
-    assert picked == ["guessed-before-any-checker.mp4", "judged-by-old-checker.mp4",
-                      "length-never-read.mp4", "something-was-seen.mp4"]
+    assert picked == ["guessed-before-any-checker.mp4", "judged-before-the-last-retrain.mp4",
+                      "judged-by-old-checker.mp4", "length-never-read.mp4", "something-was-seen.mp4"]
 
 
 def test_a_recheck_replaces_the_old_answer(library, monkeypatch):
@@ -510,6 +514,7 @@ def test_a_recheck_replaces_the_old_answer(library, monkeypatch):
                         lambda path, frames, force=False: forced.append(force) or (path, True, False, 0.0, False))
     assert tag_folder.run_once(library.videos, 1, 5, recheck=True) == 1
     assert forced == [True]
+    assert _progress()["mode"] == "recheck"
 
 
 def test_tagging_again_never_overwrites_your_own_pick(tmp_path, monkeypatch):
@@ -530,4 +535,19 @@ def test_tagging_again_never_overwrites_your_own_pick(tmp_path, monkeypatch):
     side.write_text(json.dumps(mine), encoding="utf-8")
     assert tagger.tag_file(picture, force=True) == mine
     assert json.loads(side.read_text(encoding="utf-8")) == mine
+    sys.modules.pop("tagger", None)
+
+
+def test_a_clip_deleted_before_its_turn_gets_no_tag_file(tmp_path, monkeypatch):
+    detect = types.ModuleType("detect")
+    detect.MALE_EXPOSED = "male"
+    monkeypatch.setitem(sys.modules, "detect", detect)
+    monkeypatch.delitem(sys.modules, "tagger", raising=False)
+    import tagger
+
+    monkeypatch.setattr(tagger, "_model", lambda: None)
+    gone = tmp_path / "gone.mp4"
+    with pytest.raises(FileNotFoundError):
+        tagger.tag_file(gone)
+    assert not tagger.sidecar_for(gone).exists()
     sys.modules.pop("tagger", None)

@@ -13,7 +13,7 @@ Run:  python server.py     then open  http://127.0.0.1:9898
 Deps: pip install flask yt-dlp
 """
 
-import atexit, concurrent.futures, datetime, hashlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse
+import atexit, concurrent.futures, datetime, hashlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse, uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List
@@ -3405,7 +3405,12 @@ def _safe_media(rel: str):
 
 
 def _recycle(path) -> bool:
-    """Send a file to the Windows Recycle Bin (reversible). No external dependency."""
+    """Send a file or folder to the Windows Recycle Bin (reversible)."""
+    return _recycle_many([path])
+
+
+def _recycle_many(paths) -> bool:
+    """One Recycle Bin operation for any number of paths. No external dependency."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -3419,13 +3424,63 @@ def _recycle(path) -> bool:
                         ("lpszProgressTitle", wintypes.LPCWSTR)]
         FO_DELETE = 3
         FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_NOERRORUI = 0x40, 0x10, 0x4, 0x400
+        FOF_WANTNUKEWARNING = 0x4000     # ask before destroying what the Bin can't hold
         op = _OP()
         op.wFunc = FO_DELETE
-        op.pFrom = str(path) + "\x00\x00"
-        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
-        return ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+        op.pFrom = "\x00".join(str(p) for p in paths) + "\x00\x00"
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+                     | FOF_WANTNUKEWARNING)
+        done = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0
+        return done and not op.fAnyOperationsAborted
     except Exception:
         return False
+
+
+def _bin_room(where):
+    """Bytes the Recycle Bin on this drive can still take, or None if that can't be told.
+    Windows destroys what doesn't fit (and older items to make room), so check first."""
+    try:
+        import ctypes, winreg
+        from ctypes import wintypes
+        drive = os.path.splitdrive(str(Path(where).resolve()))[0] + "\\"
+        buf = ctypes.create_unicode_buffer(60)
+        if not ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(drive, buf, 60):
+            return None
+        guid = re.search(r"\{[^}]+\}", buf.value).group(0)
+        key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume" + "\\" + guid
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+            capacity = winreg.QueryValueEx(k, "MaxCapacity")[0] * 1024 * 1024
+            try:
+                turned_off = winreg.QueryValueEx(k, "NukeOnDelete")[0]
+            except OSError:
+                turned_off = 0
+        if turned_off:
+            return 0
+
+        class _Info(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("i64Size", ctypes.c_longlong),
+                        ("i64NumItems", ctypes.c_longlong)]
+        info = _Info()
+        info.cbSize = ctypes.sizeof(info)
+        if ctypes.windll.shell32.SHQueryRecycleBinW(drive, ctypes.byref(info)) != 0:
+            return None
+        return max(0, capacity - info.i64Size)
+    except Exception:
+        return None
+
+
+def _gb(n) -> str:
+    return f"{n / 1024 ** 3:.1f} GB"
+
+
+def _too_big_for_bin(size: int, where):
+    """A refusal message when deleting `size` bytes this way would destroy files for good."""
+    room = _bin_room(where)
+    if room is None or size <= room:
+        return None
+    return (f"That is {_gb(size)} and the Recycle Bin can take {_gb(room)}, so Windows would "
+            "delete it for good. Use 'Delete all shown', which lets you choose that, or empty "
+            "the Recycle Bin first.")
 
 
 def _load_tags_index() -> dict:
@@ -3644,25 +3699,14 @@ def _ensure_lib():
         return _lib["items"]
 
 
-@app.route("/api/library2")
-def api_library2():
-    idx = _load_tags_index()
-    items = _ensure_lib()
-    with _lib_lock:
-        indexing = _lib["building"] and not _lib["ready"]
-    q = (request.args.get("q") or "").lower()
-    creator = request.args.get("creator") or ""
-    dick = request.args.get("dick") or "any"       # any|yes|no
-    tagged = request.args.get("tagged") or "any"    # any|yes|no
-    reviewed = request.args.get("reviewed") or "any"  # any|no  (no = hide clips I've taught)
-    sort = request.args.get("sort") or "new"
-    saved_only = (request.args.get("saved") or "any") == "yes"
-    try:
-        saved = _load_saved()
-    except Exception:
-        saved = set()
-    off = max(0, int(request.args.get("offset") or 0))
-    lim = min(300, max(1, int(request.args.get("limit") or 120)))
+def _filter_rows(items, idx, saved, args) -> list:
+    """The library rows the filters in `args` (the request's, or bulk delete's) let through."""
+    q = (args.get("q") or "").lower()
+    creator = args.get("creator") or ""
+    dick = args.get("dick") or "any"       # any|yes|no
+    tagged = args.get("tagged") or "any"    # any|yes|no
+    reviewed = args.get("reviewed") or "any"  # any|no|yes  (no = hide clips I've taught)
+    saved_only = (args.get("saved") or "any") == "yes"
     rows = []
     for it in items:
         rel = it["rel"]; tag = idx.get(rel)
@@ -3683,6 +3727,9 @@ def api_library2():
             if ((tag.get("dick") or {}).get("source") == "user") \
                or ((tag.get("dildo") or {}).get("source") == "user"):
                 continue
+        if reviewed == "yes" and not (istagged and ((tag.get("dick") or {}).get("source") == "user"
+                                                    or (tag.get("dildo") or {}).get("source") == "user")):
+            continue
         if tagged == "yes" and not istagged:
             continue
         if tagged == "no" and istagged:
@@ -3699,6 +3746,23 @@ def api_library2():
             row["duration"] = tag.get("duration", 0); row["model"] = tag.get("model")
             row["labels"] = tag.get("labels", {})
         rows.append(row)
+    return rows
+
+
+@app.route("/api/library2")
+def api_library2():
+    idx = _load_tags_index()
+    items = _ensure_lib()
+    with _lib_lock:
+        indexing = _lib["building"] and not _lib["ready"]
+    sort = request.args.get("sort") or "new"
+    try:
+        saved = _load_saved()
+    except Exception:
+        saved = set()
+    off = max(0, int(request.args.get("offset") or 0))
+    lim = min(300, max(1, int(request.args.get("limit") or 120)))
+    rows = _filter_rows(items, idx, saved, request.args)
     if sort == "new":
         rows.sort(key=lambda r: r["mtime"], reverse=True)
     elif sort == "old":
@@ -4105,7 +4169,11 @@ def api_triage_status():
     running, progress = _tag_state()
     learning = bool(_learnproc["proc"] and _learnproc["proc"].poll() is None)
     your_labels, trained = _learn_stats()
-    return jsonify(ml_ready=ML_PY.exists(), model=MODEL_F.exists(), tagging=running, progress=progress,
+    with _bulk_lock:
+        bulk = dict(_bulk["state"]) if _bulk["state"] else None
+    if bulk and not bulk["running"] and time.time() - bulk["finished"] > _TAG_KEEP:
+        bulk = None
+    return jsonify(ml_ready=ML_PY.exists(), model=MODEL_F.exists(), tagging=running, bulk=bulk, progress=progress,
                    learning=learning, your_labels=your_labels, trained=trained,
                    tagged=len(idx),
                    dick=sum(1 for t in idx.values() if (t.get("dick") or {}).get("present")))
@@ -4144,6 +4212,9 @@ def api_triage_save():
     data = request.get_json(force=True, silent=True) or {}
     rel = data.get("rel") or ""
     on = bool(data.get("saved"))
+    with _bulk_lock:
+        if on and rel in _bulk["busy"]:
+            return jsonify(ok=False, error="that clip is being deleted right now"), 200
     if on and not _safe_media(rel):
         return jsonify(ok=False, error="file not found"), 200
     if not _set_saved(rel, on):
@@ -4168,17 +4239,20 @@ def api_triage_tag():
         return jsonify(error="forbidden"), 403
     if not ML_PY.exists():
         return jsonify(ok=False, error="ML tools not installed (ml/.venv missing)."), 200
+    recheck = bool((request.get_json(force=True, silent=True) or {}).get("recheck"))
     if _tag_state()[0]:
         return jsonify(ok=True, message="tagging already running")
     try:
         # something to show before the tagger has started up
         now = time.time()
-        _atomic_json(TAG_PROGRESS_F, {"phase": "looking", "total": 0, "done": 0, "flagged": 0,
+        _atomic_json(TAG_PROGRESS_F, {"phase": "looking", "mode": "recheck" if recheck else "new",
+                                      "total": 0, "done": 0, "flagged": 0,
                                       "failed": 0, "recent": [], "started": now, "updated": now})
         _tagproc["proc"] = subprocess.Popen(
-            [str(ML_PY), str(ML_DIR_APP / "tag_folder.py"), "--workers", "4", "--frames", "5"],
+            [str(ML_PY), str(ML_DIR_APP / "tag_folder.py"), "--workers", "4", "--frames", "5"]
+            + (["--recheck"] if recheck else []),
             creationflags=_BG_FLAGS)
-        return jsonify(ok=True, message="tagging started")
+        return jsonify(ok=True, message="re-check started" if recheck else "tagging started")
     except Exception as e:
         return jsonify(ok=False, error=str(e)), 200
 
@@ -4187,7 +4261,7 @@ def _recycle_unlocked(path, tries=6, pause=0.5) -> bool:
     """_recycle, retried: the player or a storyboard build can hold a video open for a
        moment after the page has asked for it to be deleted."""
     for attempt in range(tries):
-        if _recycle(path):
+        if _recycle(path) and _is_gone(Path(path)):
             return True
         if attempt < tries - 1:
             time.sleep(pause)
@@ -4201,9 +4275,13 @@ def api_triage_delete():
     data = request.get_json(force=True, silent=True) or {}
     rels = data.get("rels") or ([data["rel"]] if data.get("rel") else [])
     done, fail = [], []
+    found = [p for p in map(_safe_media, rels) if p and p.is_file()]
+    refusal = _too_big_for_bin(sum(p.stat().st_size for p in found), VIDEOS_ROOT)
+    if refusal:
+        return jsonify(ok=False, error=refusal, deleted=[], failed=rels), 200
     for rel in rels:
         p = _safe_media(rel)
-        if not p:
+        if not p or not p.is_file():       # "" or a creator's name would take a whole folder
             fail.append(rel); continue
         if _recycle_unlocked(p):
             side = Path(str(p) + ".tags.json")
@@ -4219,6 +4297,261 @@ def api_triage_delete():
         with _lib_lock:
             _lib["items"] = [it for it in _lib["items"] if it["rel"] not in gone]
     return jsonify(ok=True, deleted=done, failed=fail)
+
+
+# ── Delete everything the Library's filters currently show ────────────────────
+# Two steps: a preview that fixes the exact list and reports what it holds, then a delete
+# of that list only, confirmed by typing the number back. Saved clips are never in it.
+_bulk = {"preview": None, "state": None, "busy": set()}   # busy: rels being deleted now
+_bulk_lock = threading.Lock()
+_BULK_CHUNK = 200
+
+
+def _narrows(args) -> bool:
+    """Refuse a "filter" that would take the whole library."""
+    return bool(args.get("q") or args.get("creator") or args.get("dick") in ("yes", "no")
+                or args.get("reviewed") == "yes")
+
+
+def _picks_not_learned(rels) -> int:
+    """How many of these carry a pick the checker hasn't learned from yet."""
+    latest = {}
+    try:
+        with USER_LABELS_F.open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    latest[d["rel"]] = d["label"]
+                except Exception:
+                    pass
+        done = json.loads((ML_DIR_APP / "dataset" / "learn_state.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        done = {}
+    return sum(1 for r in rels if r in latest and done.get(r) != latest[r])
+
+
+def _stamp(path: Path):
+    """(size, modified) of a regular file; None if it's missing, a folder, a link or unreadable.
+    Deleting checks this again, so only the very file that was listed goes."""
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        st = path.stat()
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
+
+
+def _is_gone(path: Path) -> bool:
+    """Really not there. A file we merely can't look at is not gone."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _sidecar(path: Path) -> Path:
+    return Path(str(path) + ".tags.json")
+
+
+def _on_disk(stamp, path: Path) -> int:
+    """Bytes a clip and its tag file would take in the Recycle Bin."""
+    try:
+        return stamp[0] + _sidecar(path).stat().st_size
+    except OSError:
+        return stamp[0]
+
+
+def _listing(rels) -> dict:
+    """{rel: (stamp, tag file bytes)} for those that are regular files. Reads each folder once:
+    asking about thousands of files one at a time took most of a minute while downloading."""
+    folders, out = {}, {}
+    for rel in rels:
+        parent, _, name = rel.rpartition("/")
+        if parent not in folders:
+            try:
+                with os.scandir(VIDEOS_ROOT / parent) as entries:
+                    folders[parent] = {e.name: e for e in entries}
+            except OSError:
+                folders[parent] = {}
+        entry, side = folders[parent].get(name), folders[parent].get(name + ".tags.json")
+        try:
+            if entry and entry.is_file(follow_symlinks=False):
+                st = entry.stat(follow_symlinks=False)
+                out[rel] = ((st.st_size, st.st_mtime_ns),
+                            side.stat(follow_symlinks=False).st_size if side else 0)
+        except OSError:
+            pass
+    return out
+
+
+@app.route("/api/triage/bulk_preview", methods=["POST"])
+def api_triage_bulk_preview():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    args = {k: str(data.get(k) or "") for k in ("q", "creator", "dick", "tagged", "reviewed", "saved")}
+    if not _narrows(args):
+        return jsonify(ok=False, error="Pick a filter first (dick yes/no, a creator, a search or "
+                                       "'Marked by me'), so this can't take the whole library.")
+    items = _ensure_lib()
+    with _lib_lock:
+        if not _lib["ready"]:
+            return jsonify(ok=False, error="Still indexing the library. Try again in a minute.")
+    try:
+        saved = _load_saved()
+    except Exception:
+        return jsonify(ok=False, error="Couldn't read your saved clips, so nothing is offered.")
+    rows = _filter_rows(items, _load_tags_index(), saved, args)
+    if len(items) > 1 and len(rows) == len(items):
+        return jsonify(ok=False, error="That matches every video in the library. Narrow it first.")
+    found = _listing([r["rel"] for r in rows if not r["saved"]])
+    keep = [r for r in rows if r["rel"] in found]
+    files = {rel: stamp for rel, (stamp, _side) in found.items()}
+    size = sum(stamp[0] for stamp, _side in found.values())
+    need = size + sum(side for _stamp_, side in found.values())
+    mine = sum(1 for r in keep if "user" in ((r.get("dick") or {}).get("source"),
+                                             (r.get("dildo") or {}).get("source")))
+    room = _bin_room(VIDEOS_ROOT)
+    token = uuid.uuid4().hex
+    with _bulk_lock:
+        _bulk["preview"] = {"token": token, "files": files, "need": need}
+    return jsonify(ok=True, token=token, count=len(files), bytes=size, mine=mine,
+                   guessed=sum(1 for r in keep if r["tagged"]) - mine,
+                   unchecked=sum(1 for r in keep if not r["tagged"]),
+                   kept_saved=sum(1 for r in rows if r["saved"]),
+                   not_learned=_picks_not_learned(list(files)),
+                   bin_room=room, bin_fits=room is not None and need <= room)
+
+
+@app.route("/api/triage/bulk_delete", methods=["POST"])
+def api_triage_bulk_delete():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    mode = data.get("mode")
+    if mode not in ("recycle", "permanent"):
+        return jsonify(ok=False, error="bad mode")
+    with _bulk_lock:
+        preview, state = _bulk["preview"], _bulk["state"]
+        if state and state["running"]:
+            return jsonify(ok=False, error="A bulk delete is already running.")
+        if not preview or preview["token"] != data.get("token"):
+            return jsonify(ok=False, error="That list is out of date. Open the box again.")
+        if str(data.get("confirm")).strip() != str(len(preview["files"])) or not preview["files"]:
+            return jsonify(ok=False, error="The number typed doesn't match.")
+        if mode == "recycle":
+            room = _bin_room(VIDEOS_ROOT)
+            if room is None or preview["need"] > room:
+                return jsonify(ok=False, error="The Recycle Bin can't hold all of this, so Windows "
+                                               "would delete it for good.")
+        _bulk["preview"] = None
+        _bulk["state"] = {"running": True, "mode": mode, "total": len(preview["files"]),
+                          "deleted": 0, "failed": 0, "kept": 0, "missing": 0, "finished": 0}
+    threading.Thread(target=_bulk_run, args=(preview["files"], mode), daemon=True).start()
+    return jsonify(ok=True)
+
+
+def _destroy(path: Path) -> None:
+    text = str(path)
+    if os.name == "nt" and len(text) >= 250:
+        text = "\\\\?\\" + text            # long names need the extended form
+    os.remove(text)
+
+
+def _bulk_chunk(chunk, files, mode, state):
+    """Delete one batch. Returns the rels that are gone, or None to stop altogether."""
+    try:
+        saved = _load_saved()            # again: clips may have been saved since the list was made
+    except Exception:
+        return None
+    missing, targets = [], []
+    for rel in chunk:
+        path = VIDEOS_ROOT / rel
+        if rel in saved:
+            state["kept"] += 1
+        elif _is_gone(path):
+            missing.append(rel)          # went some other way: tidy up, but it wasn't us
+        elif not _safe_media(rel) or _stamp(path) != files[rel]:
+            state["failed"] += 1         # not the file that was listed any more
+        else:
+            targets.append((rel, path))
+
+    def remove(paths, unchanged):
+        if mode == "permanent":
+            for path in paths:
+                try:
+                    if unchanged(path):
+                        _destroy(path)
+                except OSError:
+                    pass
+        elif paths and not _recycle_many(paths):
+            for path in paths:           # one bad file stops the batch: go one by one
+                if unchanged(path):
+                    _recycle(path)
+
+    if mode == "recycle":
+        room = _bin_room(VIDEOS_ROOT)
+        if room is None or sum(_on_disk(files[rel], p) for rel, p in targets) > room:
+            return None                  # it filled up: stop rather than have Windows destroy
+    with _bulk_lock:
+        _bulk["busy"] = {rel for rel, _path in targets}      # no saving these now
+    listed = {path: files[rel] for rel, path in targets}
+    remove([path for _rel, path in targets], lambda path: _stamp(path) == listed[path])
+    removed = [(rel, path) for rel, path in targets if _is_gone(path)]
+    state["failed"] += len(targets) - len(removed)
+    # tag files go only once their video has
+    remove([s for s in (_sidecar(p) for _rel, p in removed) if s.is_file()], lambda s: s.is_file())
+    return missing, [rel for rel, _path in removed]
+
+
+def _bulk_run(files, mode):
+    state = _bulk["state"]
+    rels, gone_all = list(files), []
+    try:
+        for start in range(0, len(rels), _BULK_CHUNK):
+            done = _bulk_chunk(rels[start:start + _BULK_CHUNK], files, mode, state)
+            if done is None:
+                break
+            missing, removed = done
+            state["deleted"] += len(removed)      # counted first: the tidying below may fail
+            state["missing"] += len(missing)
+            gone_all.extend(removed)
+            dropped = set(missing) | set(removed)
+            _drop_from_index(dropped)
+            _drop_saved(dropped.__contains__)
+            with _lib_lock:
+                _lib["items"] = [it for it in _lib["items"] if it["rel"] not in dropped]
+    finally:
+        with _bulk_lock:
+            _bulk["busy"] = set()
+        state["failed"] = state["total"] - state["deleted"] - state["kept"] - state["missing"]
+        try:
+            _forget_emptied_posts(gone_all)
+        except Exception as e:
+            print(f"[bulk] couldn't record emptied posts: {e}")
+        finally:
+            state["running"] = False
+            state["finished"] = time.time()
+
+
+def _forget_emptied_posts(rels):
+    """A post whose every clip was deleted on purpose must not be fetched again by the
+    completeness and integrity scans (re-submitting its link still works)."""
+    def post(rel):
+        m = _ARCHIVE_ID_RE.search(rel.rsplit("/", 1)[-1])
+        return m.group(1).rsplit("-", 1)[0] if m else None
+
+    emptied = {post(r) for r in rels} - {None}
+    with _lib_lock:
+        emptied -= {post(it["rel"]) for it in _lib["items"]}
+    if emptied:
+        with _removed_lock:
+            _removed_urls.update("https://www.erome.com/a/" + a for a in emptied)
+        _save_removed()
 
 
 @app.route("/api/triage/delete_creator", methods=["POST"])
@@ -4241,6 +4574,10 @@ def api_triage_delete_creator():
     # count before (best-effort)
     with _lib_lock:
         had = sum(1 for it in _lib["items"] if it["creator"] == creator)
+    refusal = _too_big_for_bin(sum(f.stat().st_size for f in folder.rglob("*") if f.is_file()),
+                               folder)
+    if refusal:
+        return jsonify(ok=False, error=refusal), 200
     if not _recycle_unlocked(folder):
         return jsonify(ok=False, error="couldn't delete — files may be in use by an active "
                        "download. Block the poster or pause downloads, then retry."), 200
