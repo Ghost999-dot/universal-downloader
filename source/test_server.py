@@ -441,14 +441,15 @@ def bulk(srv, tmp_path, monkeypatch):
     monkeypatch.setattr(srv, "_recycle_many", recycle_many, raising=False)
     index, made = {}, []
 
-    def clip(name, creator="bulkmaker", dick=True, source="model"):
+    def clip(name, creator="bulkmaker", dick=True, source="model", toy=False):
         p = srv.VIDEOS_ROOT / creator / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"x" * 100)
         pathlib_side = p.with_name(p.name + ".tags.json")
         pathlib_side.write_text("{}", encoding="utf-8")
         made.extend([p, pathlib_side])
-        index[f"{creator}/{name}"] = {"dick": {"present": dick, "source": source}}
+        index[f"{creator}/{name}"] = {"dick": {"present": dick, "source": source},
+                                      "dildo": {"present": toy}}
         srv.TAGS_INDEX_F.write_text(json.dumps({"items": index}), encoding="utf-8")
         srv._tags_cache.update(mtime=-1.0, items={})
         srv._rebuild_lib()
@@ -477,7 +478,7 @@ def bulk(srv, tmp_path, monkeypatch):
             time.sleep(0.02)
         return r
 
-    yield types.SimpleNamespace(clips=clips, preview=preview, delete=delete, room=room,
+    yield types.SimpleNamespace(clip=clip, clips=clips, preview=preview, delete=delete, room=room,
                                 recycled=recycled, client=client, own=own,
                                 status=lambda: client.get("/api/triage/status").get_json()["bulk"],
                                 removed=lambda: set(srv._removed_urls))
@@ -696,3 +697,219 @@ def test_a_clip_cannot_be_saved_while_it_is_being_deleted(bulk, srv, monkeypatch
     j = bulk.preview(dick="yes")
     bulk.delete(j["token"], "recycle", 2)
     assert answers[0]["ok"] is False and "being deleted" in answers[0]["error"]
+
+
+# ── dicks, toys and neither are separate piles ──
+def test_each_pile_holds_only_its_own(bulk):
+    bulk.clip("toy.mp4", dick=False, toy=True)
+    bulk.clip("both.mp4", dick=True, toy=True)
+
+    def names(pile):
+        j = bulk.client.get(f"/api/library2?dick={pile}&limit=300", headers=bulk.own).get_json()
+        return sorted(r["rel"].split("/")[-1].split()[0] for r in j["items"]
+                      if r["creator"] == "bulkmaker")
+
+    assert names("toy") == ["toy.mp4"]
+    assert "both.mp4" in names("yes") and "toy.mp4" not in names("yes")
+    assert names("no") == ["ddd"]                  # neither a dick nor a toy
+
+
+def test_the_toy_pile_can_be_deleted_without_touching_dicks(bulk):
+    toy = bulk.clip("toy.mp4", dick=False, toy=True)
+    both = bulk.clip("both.mp4", dick=True, toy=True)
+    j = bulk.preview(dick="toy")
+    assert j["count"] == 1
+    bulk.delete(j["token"], "permanent", 1)
+    assert not toy.exists() and both.exists()
+
+
+def test_the_feet_view_shows_clips_with_bare_feet(bulk, srv):
+    import json
+    p = bulk.clip("toes.mp4", dick=False)
+    data = json.loads(srv.TAGS_INDEX_F.read_text(encoding="utf-8"))
+    data["items"]["bulkmaker/toes.mp4"]["labels"] = {"FEET_EXPOSED": 0.7}
+    data["items"]["bulkmaker/bbb.mp4"]["labels"] = {"FEET_EXPOSED": 0.4}     # too unsure
+    srv.TAGS_INDEX_F.write_text(json.dumps(data), encoding="utf-8")
+    srv._tags_cache.update(mtime=-1.0, items={})
+    j = bulk.client.get("/api/library2?feet=yes&limit=300", headers=bulk.own).get_json()
+    assert [r["rel"] for r in j["items"]] == ["bulkmaker/toes.mp4"]
+    assert bulk.preview(feet="yes")["count"] == 1 and p.exists()
+
+
+def test_a_feet_scan_can_be_started_from_the_app(tagging):
+    assert tagging.tag_now(feet=True)["ok"] is True
+    assert "--feet" in tagging.started[0][0] and "--recheck" not in tagging.started[0][0]
+    assert tagging.status()["progress"]["mode"] == "feet"
+
+
+# ── duplicates ──
+@pytest.fixture
+def dupes(bulk, srv, tmp_path, monkeypatch):
+    """Two groups: an original with a smaller re-save and an exact copy, and a second pair."""
+    import json
+    monkeypatch.setattr(srv, "DELETE_LOG", tmp_path / "delete_log.jsonl", raising=False)
+
+    def sized(name, size):
+        p = bulk.clip(name, dick=False)
+        p.write_bytes(b"x" * size)
+        srv._rebuild_lib()
+        return p
+
+    files = {"big": sized("big.mp4", 900), "small": sized("small.mp4", 400),
+             "twin": sized("twin.mp4", 900), "other": sized("other.mp4", 500),
+             "again": sized("again.mp4", 300)}
+    rel = lambda k: f"bulkmaker/{files[k].name}"
+
+    def found():
+        stamps = {rel(k): [p.stat().st_size, int(p.stat().st_mtime)] for k, p in files.items()}
+        (srv.ML_DIR_APP / "duplicates.json").write_text(json.dumps({"scanned": 1, "stamps": stamps, "groups": [
+            {"videos": [rel("big"), rel("twin"), rel("small")], "identical": [rel("big"), rel("twin")]},
+            {"videos": [rel("other"), rel("again")], "identical": []}]}), encoding="utf-8")
+
+    found()
+    view = lambda: bulk.client.get("/api/duplicates", headers=bulk.own).get_json()
+
+    def post(route, **body):
+        return bulk.client.post(f"/api/duplicates/{route}", json=body, headers=bulk.own).get_json()
+
+    def clear(**body):
+        j = post("preview", **body)
+        if j.get("ok"):
+            bulk.delete(j["token"], "permanent", j["count"])
+        return j
+
+    yield types.SimpleNamespace(files=files, rel=rel, view=view, post=post, clear=clear)
+    for name in ("duplicates.json", "dup_ignore.json", "dup_progress.json", "user_labels.jsonl"):
+        (srv.ML_DIR_APP / name).unlink(missing_ok=True)
+
+
+def _keepers(view):
+    return [v["rel"].split("/")[-1] for g in view["groups"] for v in g["videos"] if v["keep"]]
+
+
+def test_the_biggest_copy_is_kept_unless_you_marked_or_saved_another(dupes, srv):
+    assert _keepers(dupes.view())[1] == "other.mp4"
+    srv.USER_LABELS_F.write_text('{"rel": "%s", "label": "real"}\n' % dupes.rel("again"), encoding="utf-8")
+    assert _keepers(dupes.view())[1] == "again.mp4"
+    srv._set_saved(dupes.rel("small"), True)
+    assert _keepers(dupes.view())[0] == "small.mp4"
+
+
+def test_clearing_identical_copies_leaves_the_look_alikes(dupes):
+    assert dupes.clear(which="identical")["count"] == 1
+    f = dupes.files
+    assert [k for k in f if not f[k].exists()] == ["twin"] or [k for k in f if not f[k].exists()] == ["big"]
+    assert f["small"].exists() and f["other"].exists() and f["again"].exists()
+
+
+def test_clearing_everything_leaves_one_of_each(dupes, srv):
+    assert dupes.clear(which="all")["count"] == 3
+    f = dupes.files
+    assert f["other"].exists() and not f["again"].exists() and not f["small"].exists()
+    assert f["big"].exists() != f["twin"].exists()
+    assert dupes.view()["groups"] == []
+    assert len(srv.DELETE_LOG.read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_one_group_can_be_cleared_alone(dupes):
+    second = dupes.view()["groups"][1]["id"]
+    assert dupes.clear(which="all", id=second)["count"] == 1
+    assert dupes.files["small"].exists() and not dupes.files["again"].exists()
+
+
+def test_not_a_duplicate_is_remembered_and_never_cleared(dupes):
+    second = dupes.view()["groups"][1]["id"]
+    assert dupes.post("ignore", id=second)["ok"] is True
+    assert len(dupes.view()["groups"]) == 1
+    dupes.clear(which="all")
+    assert dupes.files["other"].exists() and dupes.files["again"].exists()
+
+
+def test_nothing_is_deleted_if_the_copy_being_kept_has_gone(dupes, bulk):
+    j = dupes.post("preview", which="all", id=dupes.view()["groups"][1]["id"])
+    dupes.files["other"].unlink()
+    bulk.delete(j["token"], "permanent", 1)
+    assert dupes.files["again"].exists()
+
+
+def test_a_duplicate_scan_can_be_started_from_the_app(tagging, srv):
+    post = lambda: tagging.status  # noqa: E731
+    client = srv.app.test_client()
+    own = {"Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    assert client.post("/api/duplicates/scan", headers=own).get_json()["ok"] is True
+    assert tagging.started[0][0][1].endswith("find_duplicates.py")
+    assert client.get("/api/duplicates", headers=own).get_json()["running"] is True
+    client.post("/api/duplicates/scan", headers=own)
+    assert len(tagging.started) == 1
+    (srv.ML_DIR_APP / "dup_progress.json").unlink(missing_ok=True)
+
+
+def test_duplicate_endpoints_refuse_other_sites(srv):
+    client = srv.app.test_client()
+    for route in ("scan", "ignore", "preview"):
+        assert client.post(f"/api/duplicates/{route}", json={}, headers=EVIL).status_code == 403
+
+
+def test_a_single_delete_is_logged_too(bulk, srv, tmp_path, monkeypatch):
+    monkeypatch.setattr(srv, "DELETE_LOG", tmp_path / "log.jsonl")
+    monkeypatch.setattr(srv, "_recycle", lambda p: p.unlink() or True)
+    rel = "bulkmaker/ddd [ZzZz9999-2].mp4"
+    bulk.client.post("/api/triage/delete", json={"rels": [rel]}, headers=bulk.own)
+    assert rel in (tmp_path / "log.jsonl").read_text(encoding="utf-8")
+
+
+def test_a_file_that_changed_since_the_scan_is_no_longer_called_a_duplicate(dupes):
+    dupes.files["again"].write_bytes(b"replaced by another video" * 30)
+    assert [len(g["videos"]) for g in dupes.view()["groups"]] == [3]
+
+
+# ── second review of the duplicate code ──
+def test_identical_copies_outside_the_group_are_not_touched(dupes, srv):
+    import json
+    path = srv.ML_DIR_APP / "duplicates.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    big, twin, small = data["groups"][0]["videos"]
+    other, again = data["groups"][1]["videos"]
+    data["groups"][0]["identical"] = [big, twin, other]     # "other" belongs to the second group
+    path.write_text(json.dumps(data), encoding="utf-8")
+    dupes.clear(which="identical", id=dupes.view()["groups"][0]["id"])
+    assert dupes.files["other"].exists()
+
+
+def test_a_group_marked_not_duplicates_while_counting_is_not_offered(dupes, srv, monkeypatch):
+    gid = dupes.view()["groups"][1]["id"]
+    real = srv._picks_not_learned
+
+    def ignore_midway(rels):
+        dupes.post("ignore", id=gid)
+        return real(rels)
+
+    monkeypatch.setattr(srv, "_picks_not_learned", ignore_midway)
+    j = dupes.post("preview", which="all", id=gid)
+    assert j["ok"] is False and "changed" in j["error"]
+
+
+def test_a_clip_cannot_be_saved_once_its_batch_has_started(dupes, bulk, srv, monkeypatch):
+    real, answers = srv._load_saved, []
+
+    def save_while_reading():
+        out = real()
+        if not answers and srv._bulk["state"] and srv._bulk["state"]["running"]:
+            answers.append(None)
+            answers[0] = bulk.client.post("/api/triage/save", headers=bulk.own, json={
+                "rel": dupes.rel("again"), "saved": True}).get_json()
+        return out
+
+    j = dupes.post("preview", which="all", id=dupes.view()["groups"][1]["id"])
+    monkeypatch.setattr(srv, "_load_saved", save_while_reading)
+    bulk.delete(j["token"], "permanent", 1)
+    assert answers[0]["ok"] is False and "being deleted" in answers[0]["error"]
+
+
+def test_marks_that_cannot_be_read_stop_the_view(dupes, srv):
+    srv.USER_LABELS_F.mkdir()                               # exists, but can't be read as a file
+    try:
+        assert dupes.view()["ok"] is False
+        assert dupes.post("preview", which="all")["ok"] is False
+    finally:
+        srv.USER_LABELS_F.rmdir()

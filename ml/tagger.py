@@ -136,6 +136,7 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
         "dick": dick, "dildo": dildo,
         "model": (f"{model.get('clip')}+logreg@{model['trained_at']}" if model else None),
         "tagged_at": int(time.time()), "ver": 1,
+        "feet_checked": True,       # the labels above include bare feet
     }
     if finder:
         tag["finder"] = finder      # which detector found what the checker judged
@@ -149,6 +150,31 @@ def tag_file(path, frames: int = 5, force: bool = False) -> dict:
         paths.save_json(side, tag)
     except Exception:
         pass
+    return tag
+
+
+def look_for_feet(path, frames: int = 5):
+    """Add bare feet to a clip tagged before they were recorded. Nothing else in its tag
+    file changes: not the verdicts, not the user's mark."""
+    path = pathlib.Path(path)
+    side = sidecar_for(path)
+    tag = paths.load_json(side, None)
+    if not tag or tag.get("feet_checked"):
+        return tag
+    best = 0.0
+    with tempfile.TemporaryDirectory() as td:
+        fr = paths.sample_frames(path, frames, pathlib.Path(td))
+        if not fr:
+            raise OSError(f"no frames from {path}")
+        for f in fr:
+            best = max(best, detect.presence(detect.detect_image(f)).get("FEET_EXPOSED", 0.0))
+    if not path.exists():
+        raise FileNotFoundError(path)
+    tag = paths.load_json(side, None) or tag        # a mark may have landed meanwhile
+    if best:
+        tag.setdefault("labels", {})["FEET_EXPOSED"] = round(best, 4)
+    tag["feet_checked"] = True
+    paths.save_json(side, tag)
     return tag
 
 

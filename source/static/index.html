@@ -401,6 +401,29 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
    background:#29233b;color:var(--dim);border:1px solid #403755}
  #libFace .tagfix button[aria-pressed=true]{background:var(--accent);color:var(--on-accent);border-color:transparent}
  .lvbdg.you{background:var(--accent);color:var(--on-accent)}
+ #dupView{margin:10px 18px 24px;overflow:auto;min-height:0;flex:1}
+ #dupView[hidden]{display:none}
+ #libFace.dups .studio,#libFace.dups #triBulkBtn,#libFace.dups #triSelBtn,#libFace.dups #triDelCreatorBtn{display:none!important}
+ .duptop{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px;font-size:13px;color:var(--dim)}
+ #libFace .duptop button,#libFace .dupgroup button.act,#libFace #dupMore{background:#29233b;color:var(--text);border:1px solid #403755;
+   border-radius:10px;padding:7px 12px;font-weight:600;cursor:pointer;font-family:inherit;font-size:12.5px}
+ #libFace .duptop button.danger,#libFace .dupgroup button.danger{background:#4a1020;color:#ff9db0;border-color:#6a1a2e}
+ #libFace .duptop button:disabled{opacity:.45;cursor:default}
+ .dupgroup{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:10px}
+ .duphead{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:12.5px;color:var(--dim)}
+ .duphead b{color:var(--text)}
+ .duphead .grow{flex:1}
+ .duprow{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}
+ .duptile{flex:0 0 210px;min-width:0;font-size:11.5px;color:var(--faint)}
+ #libFace .duptile .shot{position:relative;display:block;width:100%;height:118px;border-radius:9px;overflow:hidden;background:#000;
+   border:2px solid transparent;padding:0;cursor:pointer}
+ #libFace .duptile.keep .shot{border-color:#5fd08a}
+ .duptile img{width:100%;height:100%;object-fit:cover}
+ .duptile .lvbadges{position:absolute;left:5px;top:5px;display:flex;gap:4px;flex-wrap:wrap;z-index:1}
+ #dupPlay{background:#0b0913;border:1px solid var(--border-hi);border-radius:14px;padding:10px;width:min(900px,92vw);margin:auto}
+ #dupPlay::backdrop{background:rgba(0,0,0,.75)}
+ #dupPlay video{width:100%;max-height:70vh;background:#000;border-radius:8px}
+ #dupPlay button{margin-top:8px;float:right;background:#29233b;color:#f6f3ff;border:1px solid #403755;border-radius:10px;padding:7px 14px;cursor:pointer}
  #bulkBar{margin:10px 18px 0;padding:9px 12px;background:var(--surface);border:1px solid var(--border);border-radius:12px;
    font-size:13px;color:var(--text)}
  #bulkBar[hidden]{display:none}
@@ -503,7 +526,12 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <select id="triDick" onchange="triLoad(true)">
       <option value="any">Dick: any</option>
       <option value="yes">Has a dick ✓</option>
-      <option value="no">No dick ✗</option>
+      <option value="toy">Dildo / toy only</option>
+      <option value="no">No dick, no toy ✗</option>
+    </select>
+    <select id="triFeet" onchange="triLoad(true)">
+      <option value="any">Feet: any</option>
+      <option value="yes">Bare feet shown</option>
     </select>
     <select id="triTagged" onchange="triLoad(true)">
       <option value="any">All</option>
@@ -520,6 +548,8 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
       <option value="name">Name</option>
     </select>
     <button class="btn go" id="triTagBtn" onclick="triStartTag()">⚙ Tag now</button>
+    <button class="btn" id="dupBtn" aria-pressed="false" onclick="dupToggle()" title="Videos that are the same clip">Duplicates</button>
+    <button class="btn" id="triFeetBtn" onclick="triStartTag(false,true)" title="Look for bare feet in videos checked before that was recorded. Takes many hours.">Scan for feet</button>
     <button class="btn" id="triRecheckBtn" onclick="triRecheck()" title="Run the newest checker over older answers it may change. Your own marks are left alone.">↻ Re-check</button>
     <button class="btn" id="triLearnBtn" onclick="triLearnNow()" title="Turn your real/dildo/none picks into training data and retrain the checker now">🧠 Train from my picks</button>
     <span class="sum" id="triLearn" style="margin-left:0;color:#b9a9e8"></span>
@@ -547,6 +577,20 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
       <button type="button" id="bulkGo" disabled onclick="triBulkGo()">Delete</button>
     </div>
   </dialog>
+  <dialog id="dupPlay" aria-label="Preview" onclose="dupStop()">
+    <video id="dupVid" controls autoplay muted playsinline></video>
+    <button type="button" onclick="document.getElementById('dupPlay').close()">Close</button>
+  </dialog>
+  <div id="dupView" hidden>
+    <div class="duptop">
+      <button type="button" id="dupScanBtn" onclick="dupScan()">Scan for duplicates</button>
+      <button type="button" class="danger" id="dupIdBtn" onclick="dupClear('identical')" disabled>Delete identical copies</button>
+      <button type="button" class="danger" id="dupAllBtn" onclick="dupClear('all')" disabled>Delete all spare copies</button>
+      <span id="dupStatus" role="status"></span>
+    </div>
+    <div id="dupList"></div>
+    <button type="button" id="dupMore" hidden onclick="dupLoad(true)">Show more</button>
+  </div>
   <div id="tagPanel" hidden>
     <div class="taghead">
       <b id="tagTitle" role="status"></b><span id="tagCount"></span>
@@ -1494,6 +1538,7 @@ function _triFilterParams(){
   p.set('q',document.getElementById('triQ').value.trim());
   p.set('creator',document.getElementById('triCreator').value);
   p.set('dick',document.getElementById('triDick').value);
+  p.set('feet',document.getElementById('triFeet').value);
   const tg=document.getElementById('triTagged').value;
   if(tg==='mine_no'){ p.set('reviewed','no'); p.set('tagged','any'); }   // hide clips I've taught
   else if(tg==='mine_yes'){ p.set('reviewed','yes'); p.set('tagged','any'); }
@@ -2063,17 +2108,17 @@ function tagShow(p){
   if(!p||p.started===_tag.hidden){box.hidden=true;return;}
   box.hidden=false;
   const n=v=>(v||0).toLocaleString();
-  const again=p.mode==='recheck';
+  const again=p.mode==='recheck', feet=p.mode==='feet';
   const pct=p.phase==='done'?100:(p.total?Math.floor(100*p.done/p.total):0);
-  const title={looking:again?'Looking for old answers to check again…':'Looking for videos that haven’t been checked…',
-               tagging:again?'Checking old answers again…':'Tagging your videos…',
+  const title={looking:feet?'Looking for videos not yet checked for feet…':again?'Looking for old answers to check again…':'Looking for videos that haven’t been checked…',
+               tagging:feet?'Looking for feet…':again?'Checking old answers again…':'Tagging your videos…',
                finishing:'Updating the list…',
-               done:p.total?(again?'Re-check finished':'Tagging finished'):(again?'No old answers need another look':'Every video is already checked'),
+               done:p.total?(feet?'Feet scan finished':again?'Re-check finished':'Tagging finished'):(feet?'Every video is already checked for feet':again?'No old answers need another look':'Every video is already checked'),
                stopped:'Tagging stopped early. Press Tag now to carry on.'}[p.phase]||'';
   const t=document.getElementById('tagTitle');
   if(t.textContent!==title)t.textContent=title;       // don't re-announce every poll
   document.getElementById('tagCount').textContent=p.total
-    ?`${n(p.done)} of ${n(p.total)} ${again?'old answers':'new videos'} (${pct}%) · ${n(p.flagged)} with a dick`+(p.failed?` · ${n(p.failed)} unreadable`:'')
+    ?`${n(p.done)} of ${n(p.total)} ${again?'old answers':feet?'videos':'new videos'} (${pct}%) · ${n(p.flagged)} with a dick`+(p.failed?` · ${n(p.failed)} unreadable`:'')
     :'';
   document.getElementById('tagFill').style.width=pct+'%';
   document.getElementById('tagBar').setAttribute('aria-valuenow',pct);
@@ -2162,7 +2207,7 @@ function triRecheck(){
 let _bulk={token:null,count:0,running:false};
 function _bulkBtn(){
   const b=document.getElementById('triBulkBtn'), f=_triFilterParams();
-  const narrowed=f.get('q')||f.get('creator')||['yes','no'].includes(f.get('dick'))||f.get('reviewed')==='yes';
+  const narrowed=f.get('q')||f.get('creator')||['yes','toy','no'].includes(f.get('dick'))||f.get('reviewed')==='yes'||f.get('feet')==='yes';
   const on=narrowed&&_tri.total>0&&!_tri.savedOnly;
   b.style.display=on?'':'none';
   if(on)b.textContent=`🗑 Delete all ${_tri.total.toLocaleString()} shown…`;
@@ -2170,7 +2215,7 @@ function _bulkBtn(){
 function _bulkFilterText(){
   const pick=id=>{const s=document.getElementById(id);return s.selectedIndex>0?s.options[s.selectedIndex].text:'';};
   const q=document.getElementById('triQ').value.trim();
-  return [pick('triCreator'),pick('triDick'),pick('triTagged'),q&&`search “${q}”`].filter(Boolean).join(' · ');
+  return [pick('triCreator'),pick('triDick'),pick('triFeet'),pick('triTagged'),q&&`search “${q}”`].filter(Boolean).join(' · ');
 }
 async function triBulkOpen(){
   let j;
@@ -2185,13 +2230,17 @@ async function triBulkOpen(){
   if(!j.ok){if(typeof toast==='function')toast('⚠ '+(j.error||'failed'));return;}
   if(asked!==_triFilterParams().toString()){if(typeof toast==='function')toast('The filters changed. Press delete again.');return;}
   if(!j.count){if(typeof toast==='function')toast('Nothing to delete: saved clips are always kept');return;}
-  const n=v=>(v||0).toLocaleString(), size=b=>b>=1073741824?(b/1073741824).toFixed(1)+' GB':Math.round(b/1048576)+' MB';
+  bulkConfirmBox(j,`Filter: ${shown}`,'videos');
+}
+const _size=b=>b>=1073741824?(b/1073741824).toFixed(1)+' GB':b>=1048576?Math.round(b/1048576)+' MB':Math.ceil(b/1024)+' KB';
+function bulkConfirmBox(j,about,noun){
+  const n=v=>(v||0).toLocaleString(), size=_size;
   _bulk.token=j.token;_bulk.count=j.count;
-  document.getElementById('bulkTitle').textContent=`Delete ${n(j.count)} videos (${size(j.bytes)})?`;
+  document.getElementById('bulkTitle').textContent=`Delete ${n(j.count)} ${noun} (${size(j.bytes)})?`;
   const facts=[
-    `Filter: ${shown}`,
+    about,
     `${n(j.mine)} you marked yourself`,
-    j.guessed&&`${n(j.guessed)} are only the checker’s guess, and it gets about 1 in 4 wrong`,
+    j.guessed&&`${n(j.guessed)} are only the checker’s guess, and it gets about 1 in 3 wrong`,
     j.unchecked&&`${n(j.unchecked)} have not been checked at all`,
     j.kept_saved&&`${n(j.kept_saved)} saved clips are kept`,
     j.not_learned&&`${n(j.not_learned)} of your marks haven’t been learned from yet; deleting them now loses that`,
@@ -2225,6 +2274,91 @@ async function triBulkGo(){
   document.getElementById('bulkDlg').close();
   triStatus();
 }
+// ── Duplicates ──
+const _dup={open:false,shown:0,timer:null};
+function dupToggle(){
+  _dup.open=!_dup.open;
+  if(_dup.open&&document.body.classList.contains('pv-open'))triClose();
+  document.getElementById('libFace').classList.toggle('dups',_dup.open);
+  document.getElementById('dupView').hidden=!_dup.open;
+  const b=document.getElementById('dupBtn');
+  b.setAttribute('aria-pressed',_dup.open);b.textContent=_dup.open?'← Back to library':'Duplicates';
+  if(_dup.open)dupLoad();else clearTimeout(_dup.timer);
+}
+async function dupLoad(more){
+  clearTimeout(_dup.timer);
+  let j;
+  const offset=more?_dup.shown:0, limit=more?40:Math.max(40,Math.min(100,_dup.shown));
+  try{j=await(await fetch(`/api/duplicates?offset=${offset}&limit=${limit}`)).json();}
+  catch(e){j={ok:false,error:'server busy'};}
+  const status=document.getElementById('dupStatus'), list=document.getElementById('dupList');
+  if(!j.ok){status.textContent='⚠ '+(j.error||'failed');_dup.timer=setTimeout(dupLoad,5000);return;}
+  const n=v=>(v||0).toLocaleString(), p=j.progress||{};
+  if(!more){list.replaceChildren();_dup.shown=0;}
+  j.groups.forEach(g=>list.appendChild(dupGroup(g)));
+  _dup.shown+=j.groups.length;
+  document.getElementById('dupMore').hidden=_dup.shown>=j.total_groups;
+  for(const [id,which,text] of [['dupIdBtn','identical','Delete identical copies'],['dupAllBtn','all','Delete all spare copies']]){
+    const b=document.getElementById(id), s=j.spare[which];
+    b.disabled=!s.count;b.textContent=s.count?`${text} (${n(s.count)} · ${_size(s.bytes)})`:text;
+  }
+  document.getElementById('dupScanBtn').disabled=j.running;
+  status.textContent=j.running
+    ?`${p.phase||'looking'}… ${p.total?`${n(p.done)} of ${n(p.total)} · `:''}${n(j.total_groups)} groups so far`
+    :p.phase==='stopped'?'The last scan stopped early. Scan again to carry on.'
+    :j.scanned?`${n(j.total_groups)} groups. Green border = the copy that stays.`:'Not scanned yet.';
+  if(j.running&&_dup.open)_dup.timer=setTimeout(dupLoad,5000);
+}
+function dupGroup(g){
+  const box=document.createElement('div');box.className='dupgroup';
+  box.innerHTML=`<div class="duphead"><b></b><span></span><span class="grow"></span>
+    <button type="button" class="act no">Not duplicates</button><button type="button" class="act danger del">Delete spares</button></div><div class="duprow"></div>`;
+  box.querySelector('b').textContent=g.identical?'Identical files':'Look-alike';
+  box.querySelector('.duphead span').textContent=g.identical?'':'check before deleting';
+  box.querySelector('.no').onclick=()=>dupIgnore(g.id,box);
+  box.querySelector('.del').onclick=()=>dupClear('all',g.id);
+  const row=box.querySelector('.duprow');
+  g.videos.forEach(v=>{
+    const el=document.createElement('div');el.className='duptile'+(v.keep?' keep':'');el.title=v.rel;
+    el.innerHTML='<button type="button" class="shot"><img alt="" loading="lazy"><span class="lvbadges"></span></button><div class="tagnm"></div><div></div>';
+    const img=el.querySelector('img'), url='/thumb/'+_encRel(v.rel), name=v.rel.split('/').pop();
+    img.dataset.turl=url;img.dataset.try='0';img.onerror=()=>_thumbRetry(img);img.onload=()=>img.style.opacity=1;img.src=url;
+    const marks={real:'you: real',dildo:'you: toy',none:'you: none'};
+    el.querySelector('.lvbadges').innerHTML=(v.keep?'<span class="lvbdg you">KEEP</span>':'')
+      +(v.saved?'<span class="lvbdg you">★ saved</span>':'')+(v.mark?`<span class="lvbdg nodick">${marks[v.mark]||''}</span>`:'');
+    el.querySelector('.tagnm').textContent=name;
+    el.lastElementChild.textContent=_size(v.size);
+    const b=el.querySelector('.shot');b.setAttribute('aria-label','Play '+name);b.onclick=()=>dupWatch(v.rel);
+    row.appendChild(el);
+  });
+  return box;
+}
+function dupWatch(rel){
+  const v=document.getElementById('dupVid');v.src='/media/'+_encRel(rel);
+  document.getElementById('dupPlay').showModal();
+}
+function dupStop(){const v=document.getElementById('dupVid');v.pause();v.removeAttribute('src');v.load();}
+async function dupPost(route,body){
+  try{return await(await fetch('/api/duplicates/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})).json();}
+  catch(e){return {ok:false,error:'server busy, try again'};}
+}
+async function dupScan(){
+  const j=await dupPost('scan');
+  if(typeof toast==='function')toast(j.ok?'Looking for duplicates…':'⚠ '+(j.error||'failed'));
+  dupLoad();
+}
+async function dupIgnore(id,box){
+  const j=await dupPost('ignore',{id});
+  if(j.ok)box.remove();
+  dupLoad();
+}
+async function dupClear(which,id){
+  const j=await dupPost('preview',{which,id});
+  if(!j.ok){if(typeof toast==='function')toast('⚠ '+(j.error||'failed'));return;}
+  if(!j.count){if(typeof toast==='function')toast('Nothing to delete: saved clips are always kept');return;}
+  bulkConfirmBox(j,which==='identical'?'Byte-for-byte copies. One of each is kept.'
+    :'Includes look-alikes, matched on pictures only: a copy with different sound, or an edit that differs between the moments checked, would pass. One of each is kept.','spare copies');
+}
 function bulkShow(s){
   const bar=document.getElementById('bulkBar');
   if(!s){bar.hidden=true;return;}
@@ -2235,12 +2369,13 @@ function bulkShow(s){
       +(s.kept?` · ${n(s.kept)} kept because you saved them`:'')
       +(s.missing?` · ${n(s.missing)} were already gone`:'');
   if(s.running)_bulk.running=true;
+  else if(_bulk.running&&_dup.open)dupLoad();
   else if(_bulk.running){_bulk.running=false;triClearSel();triLoad(true);}
 }
-async function triStartTag(recheck){
+async function triStartTag(recheck,feet){
   _tag.hidden=null;
   const b=document.getElementById('triTagBtn');
-  try{const r=await fetch('/api/triage/tag',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recheck:!!recheck})});const j=await r.json();
+  try{const r=await fetch('/api/triage/tag',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recheck:!!recheck,feet:!!feet})});const j=await r.json();
     if(typeof toast==='function')toast(j.ok?('⚙ '+(j.message||'tagging started')):('⚠ '+(j.error||'failed')));
   }catch(e){}
   triStatus();

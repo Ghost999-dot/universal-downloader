@@ -56,5 +56,12 @@ ml/.venv/
 ml/.venv-*/
 ml/ffmpeg.exe
 
+# duplicate finder output and the delete log name the user's files
+ml/duplicates.json
+ml/fingerprints.json
+ml/dup_progress.json
+ml/dup_ignore.json
+delete_log.jsonl
+
 # half-written copies of the private files above (they hold the same names)
 *.tmp

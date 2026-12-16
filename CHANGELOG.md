@@ -9,6 +9,23 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Duplicates
+- A **Duplicates** view finds identical files and copies re-saved at another size or quality,
+  and shows each set side by side with the copy that stays marked.
+- Delete the identical ones or every spare in one go, or one set at a time, through the same
+  type-the-number box. A set can be marked **Not duplicates** and is never offered again.
+- Saved clips are never deleted, and nothing is deleted if the copy being kept has gone.
+- Every delete made from the app is now logged in `delete_log.jsonl`.
+
+### Feet
+- A **Bare feet shown** filter, and a **Scan for feet** button for videos checked before feet
+  were recorded. The scan changes nothing else, and new videos are covered as they are tagged.
+
+### Toys get their own view
+- The filter now has **Dildo / toy only**. **Has a dick** holds anything with a real one, and
+  **No dick, no toy** holds the rest, so deleting one view cannot take another's clips.
+- The delete box now says the checker's guesses are wrong about 1 time in 3, as last measured.
+
 ### Delete everything the filters show
 - With a filter on (dick yes or no, a creator, a search, or the new **Marked by me**), a button
   deletes every clip it shows, to the Recycle Bin or for good. It lists what is in the batch and

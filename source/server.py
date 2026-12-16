@@ -3483,6 +3483,21 @@ def _too_big_for_bin(size: int, where):
             "the Recycle Bin first.")
 
 
+DELETE_LOG = BASE / "delete_log.jsonl"
+
+
+def _log_delete(rels, mode: str, by: str) -> None:
+    """What was deleted, when and how, so "where did it go?" has an answer."""
+    now = int(time.time())
+    try:
+        with DELETE_LOG.open("a", encoding="utf-8") as f:
+            for rel in rels:
+                f.write(json.dumps({"ts": now, "mode": mode, "by": by, "rel": rel},
+                                   ensure_ascii=False) + "\n")
+    except OSError as e:
+        print(f"[delete log] {e}")
+
+
 def _load_tags_index() -> dict:
     try:
         mt = TAGS_INDEX_F.stat().st_mtime
@@ -3699,11 +3714,14 @@ def _ensure_lib():
         return _lib["items"]
 
 
+FEET_MIN = 0.5      # how sure the detector must be before a clip counts as showing feet
+
+
 def _filter_rows(items, idx, saved, args) -> list:
     """The library rows the filters in `args` (the request's, or bulk delete's) let through."""
     q = (args.get("q") or "").lower()
     creator = args.get("creator") or ""
-    dick = args.get("dick") or "any"       # any|yes|no
+    dick = args.get("dick") or "any"       # any|yes|toy|no: a real dick, only a toy, neither
     tagged = args.get("tagged") or "any"    # any|yes|no
     reviewed = args.get("reviewed") or "any"  # any|no|yes  (no = hide clips I've taught)
     saved_only = (args.get("saved") or "any") == "yes"
@@ -3736,7 +3754,13 @@ def _filter_rows(items, idx, saved, args) -> list:
             continue
         if dick == "yes" and not has:
             continue
-        if dick == "no" and (not istagged or has):
+        toy = bool(istagged and (tag.get("dildo") or {}).get("present"))
+        if dick == "toy" and (has or not toy):
+            continue
+        if dick == "no" and (not istagged or has or toy):
+            continue
+        if args.get("feet") == "yes" and not (
+                istagged and (tag.get("labels") or {}).get("FEET_EXPOSED", 0) >= FEET_MIN):
             continue
         row = dict(it)
         row["tagged"] = istagged
@@ -4239,20 +4263,24 @@ def api_triage_tag():
         return jsonify(error="forbidden"), 403
     if not ML_PY.exists():
         return jsonify(ok=False, error="ML tools not installed (ml/.venv missing)."), 200
-    recheck = bool((request.get_json(force=True, silent=True) or {}).get("recheck"))
+    asked = request.get_json(force=True, silent=True) or {}
+    feet = bool(asked.get("feet"))
+    recheck = bool(asked.get("recheck")) and not feet
     if _tag_state()[0]:
         return jsonify(ok=True, message="tagging already running")
     try:
         # something to show before the tagger has started up
         now = time.time()
-        _atomic_json(TAG_PROGRESS_F, {"phase": "looking", "mode": "recheck" if recheck else "new",
+        _atomic_json(TAG_PROGRESS_F, {"phase": "looking",
+                                      "mode": "feet" if feet else "recheck" if recheck else "new",
                                       "total": 0, "done": 0, "flagged": 0,
                                       "failed": 0, "recent": [], "started": now, "updated": now})
         _tagproc["proc"] = subprocess.Popen(
             [str(ML_PY), str(ML_DIR_APP / "tag_folder.py"), "--workers", "4", "--frames", "5"]
-            + (["--recheck"] if recheck else []),
+            + (["--recheck"] if recheck else []) + (["--feet"] if feet else []),
             creationflags=_BG_FLAGS)
-        return jsonify(ok=True, message="re-check started" if recheck else "tagging started")
+        return jsonify(ok=True, message="feet scan started" if feet else
+                       "re-check started" if recheck else "tagging started")
     except Exception as e:
         return jsonify(ok=False, error=str(e)), 200
 
@@ -4291,6 +4319,7 @@ def api_triage_delete():
         else:
             fail.append(rel)
     if done:
+        _log_delete(done, "recycle", "single")
         _drop_from_index(done)
         gone = set(done)
         _drop_saved(gone.__contains__)
@@ -4309,8 +4338,8 @@ _BULK_CHUNK = 200
 
 def _narrows(args) -> bool:
     """Refuse a "filter" that would take the whole library."""
-    return bool(args.get("q") or args.get("creator") or args.get("dick") in ("yes", "no")
-                or args.get("reviewed") == "yes")
+    return bool(args.get("q") or args.get("creator") or args.get("dick") in ("yes", "toy", "no")
+                or args.get("reviewed") == "yes" or args.get("feet") == "yes")
 
 
 def _picks_not_learned(rels) -> int:
@@ -4393,9 +4422,9 @@ def api_triage_bulk_preview():
     if not _same_origin():
         return jsonify(error="forbidden"), 403
     data = request.get_json(force=True, silent=True) or {}
-    args = {k: str(data.get(k) or "") for k in ("q", "creator", "dick", "tagged", "reviewed", "saved")}
+    args = {k: str(data.get(k) or "") for k in ("q", "creator", "dick", "tagged", "reviewed", "saved", "feet")}
     if not _narrows(args):
-        return jsonify(ok=False, error="Pick a filter first (dick yes/no, a creator, a search or "
+        return jsonify(ok=False, error="Pick a filter first (dicks, toys, neither, a creator, a search or "
                                        "'Marked by me'), so this can't take the whole library.")
     items = _ensure_lib()
     with _lib_lock:
@@ -4451,7 +4480,8 @@ def api_triage_bulk_delete():
         _bulk["preview"] = None
         _bulk["state"] = {"running": True, "mode": mode, "total": len(preview["files"]),
                           "deleted": 0, "failed": 0, "kept": 0, "missing": 0, "finished": 0}
-    threading.Thread(target=_bulk_run, args=(preview["files"], mode), daemon=True).start()
+    threading.Thread(target=_bulk_run, args=(preview["files"], mode, preview.get("keepers")),
+                     daemon=True).start()
     return jsonify(ok=True)
 
 
@@ -4462,8 +4492,10 @@ def _destroy(path: Path) -> None:
     os.remove(text)
 
 
-def _bulk_chunk(chunk, files, mode, state):
+def _bulk_chunk(chunk, files, mode, state, keepers=None):
     """Delete one batch. Returns the rels that are gone, or None to stop altogether."""
+    with _bulk_lock:
+        _bulk["busy"] = set(chunk)       # no saving these from here on
     try:
         saved = _load_saved()            # again: clips may have been saved since the list was made
     except Exception:
@@ -4475,6 +4507,8 @@ def _bulk_chunk(chunk, files, mode, state):
             state["kept"] += 1
         elif _is_gone(path):
             missing.append(rel)          # went some other way: tidy up, but it wasn't us
+        elif keepers and rel in keepers and _stamp(VIDEOS_ROOT / keepers[rel][0]) != keepers[rel][1]:
+            continue                     # a duplicate, but the copy being kept is gone or changed
         elif not _safe_media(rel) or _stamp(path) != files[rel]:
             state["failed"] += 1         # not the file that was listed any more
         else:
@@ -4497,8 +4531,6 @@ def _bulk_chunk(chunk, files, mode, state):
         room = _bin_room(VIDEOS_ROOT)
         if room is None or sum(_on_disk(files[rel], p) for rel, p in targets) > room:
             return None                  # it filled up: stop rather than have Windows destroy
-    with _bulk_lock:
-        _bulk["busy"] = {rel for rel, _path in targets}      # no saving these now
     listed = {path: files[rel] for rel, path in targets}
     remove([path for _rel, path in targets], lambda path: _stamp(path) == listed[path])
     removed = [(rel, path) for rel, path in targets if _is_gone(path)]
@@ -4508,16 +4540,17 @@ def _bulk_chunk(chunk, files, mode, state):
     return missing, [rel for rel, _path in removed]
 
 
-def _bulk_run(files, mode):
+def _bulk_run(files, mode, keepers=None):
     state = _bulk["state"]
     rels, gone_all = list(files), []
     try:
         for start in range(0, len(rels), _BULK_CHUNK):
-            done = _bulk_chunk(rels[start:start + _BULK_CHUNK], files, mode, state)
+            done = _bulk_chunk(rels[start:start + _BULK_CHUNK], files, mode, state, keepers)
             if done is None:
                 break
             missing, removed = done
             state["deleted"] += len(removed)      # counted first: the tidying below may fail
+            _log_delete(removed, mode, "bulk")
             state["missing"] += len(missing)
             gone_all.extend(removed)
             dropped = set(missing) | set(removed)
@@ -4554,6 +4587,178 @@ def _forget_emptied_posts(rels):
         _save_removed()
 
 
+# ── Duplicates ────────────────────────────────────────────────────────────────
+# ml/find_duplicates.py does the looking and only writes a list. Deleting goes through the
+# same confirm-the-number box and worker as "Delete all shown".
+_DUP_STALE = 120            # no progress for this long: the scan is dead
+_dup_proc = [None]
+
+
+def _ml_json(name, default):
+    try:
+        return json.loads((ML_DIR_APP / name).read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _dup_state():
+    """(running, progress or None)"""
+    p = _ml_json("dup_progress.json", None)
+    started_here = _dup_proc[0] is not None and _dup_proc[0].poll() is None
+    fresh = bool(p) and p.get("phase") not in ("done", "stopped") \
+        and time.time() - p.get("updated", 0) < _DUP_STALE
+    return started_here or fresh, p
+
+
+def _latest_marks() -> dict:
+    out = {}
+    try:
+        with USER_LABELS_F.open(encoding="utf-8") as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    out[d["rel"]] = d["label"]
+                except Exception:
+                    pass
+    except FileNotFoundError:
+        pass                        # nothing marked yet; any other trouble is raised
+    return out
+
+
+def _dup_groups() -> list:
+    """The finder's groups as they stand now: files still there, minus "not a duplicate".
+    Each says which copy would be kept: a saved one, else one you marked, else the
+    biggest, else the oldest."""
+    results = _ml_json("duplicates.json", {})
+    found, stamps = results.get("groups", []), results.get("stamps", {})
+    ignored = set(_ml_json("dup_ignore.json", []))
+    saved = _load_saved()           # unreadable saved list: fail rather than guess
+    marks = _latest_marks()
+    # only the very files that were compared: one replaced since the scan proves nothing
+    on_disk = {r: f for r, f in _listing([rel for g in found for rel in g.get("videos", [])]).items()
+               if stamps.get(r) == [f[0][0], f[0][1] // 1_000_000_000]}
+    best = lambda rel: (rel in saved, rel in marks, on_disk[rel][0][0], -on_disk[rel][0][1])
+    groups = []
+    for g in found:
+        members = [r for r in g.get("videos", []) if r in on_disk]
+        gid = hashlib.md5("\n".join(sorted(g.get("videos", []))).encode("utf-8")).hexdigest()
+        if len(members) < 2 or gid in ignored:
+            continue
+        keep = max(members, key=best)
+        same = [r for r in g.get("identical", []) if r in members]
+        groups.append({"id": gid, "keep": keep, "members": members, "saved": saved, "marks": marks,
+                       "identical": same if len(same) > 1 else [],
+                       "identical_keep": max(same, key=best) if len(same) > 1 else None,
+                       "files": on_disk})
+    return groups
+
+
+def _dup_spares(groups, which: str) -> dict:
+    """{spare rel: the rel kept in its place}. Saved clips are never spares."""
+    out = {}
+    for g in groups:
+        members, keep = ((g["identical"], g["identical_keep"]) if which == "identical"
+                         else (g["members"], g["keep"]))
+        out.update({r: keep for r in members if r != keep and r not in g["saved"]})
+    return out
+
+
+@app.route("/api/duplicates")
+def api_duplicates():
+    try:
+        groups = _dup_groups()
+    except Exception:
+        return jsonify(ok=False, error="Couldn't read your saved clips or marks, so nothing is shown.")
+    offset = max(0, int(request.args.get("offset") or 0))
+    limit = min(100, max(1, int(request.args.get("limit") or 40)))
+    sizes = {r: f[0][0] for g in groups for r, f in g["files"].items()}
+    spare = {}
+    for which in ("identical", "all"):
+        rels = _dup_spares(groups, which)
+        spare[which] = {"count": len(rels), "bytes": sum(sizes[r] for r in rels)}
+    running, progress = _dup_state()
+    return jsonify(
+        ok=True, total_groups=len(groups), spare=spare, running=running, progress=progress,
+        scanned=_ml_json("duplicates.json", {}).get("scanned"),
+        groups=[{"id": g["id"], "identical": len(g["identical"]) == len(g["members"]),
+                 "videos": [{"rel": r, "size": sizes[r], "keep": r == g["keep"],
+                             "saved": r in g["saved"], "mark": g["marks"].get(r)}
+                            for r in g["members"]]}
+                for g in groups[offset:offset + limit]])
+
+
+@app.route("/api/duplicates/scan", methods=["POST"])
+def api_duplicates_scan():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    if not ML_PY.exists():
+        return jsonify(ok=False, error="ML tools not installed (ml/.venv missing)."), 200
+    if _dup_state()[0]:
+        return jsonify(ok=True, message="already looking for duplicates")
+    try:
+        _atomic_json(ML_DIR_APP / "dup_progress.json",
+                     {"phase": "looking", "done": 0, "total": 0, "groups": 0,
+                      "started": time.time(), "updated": time.time()})
+        _dup_proc[0] = subprocess.Popen(
+            [str(ML_PY), str(ML_DIR_APP / "find_duplicates.py")],
+            cwd=str(ML_DIR_APP), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=_BG_FLAGS)
+        return jsonify(ok=True, message="looking for duplicates")
+    except Exception as e:
+        return jsonify(ok=False, error=str(e)[:200]), 200
+
+
+@app.route("/api/duplicates/ignore", methods=["POST"])
+def api_duplicates_ignore():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    gid = str((request.get_json(force=True, silent=True) or {}).get("id") or "")
+    if not gid:
+        return jsonify(ok=False, error="which group?")
+    with _bulk_lock:
+        ignored = _ml_json("dup_ignore.json", [])
+        if gid not in ignored:
+            _atomic_json(ML_DIR_APP / "dup_ignore.json", ignored + [gid])
+        _bulk["preview"] = None             # a list made before this may include the group
+    return jsonify(ok=True)
+
+
+@app.route("/api/duplicates/preview", methods=["POST"])
+def api_duplicates_preview():
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    which = data.get("which")
+    if which not in ("identical", "all"):
+        return jsonify(ok=False, error="bad choice")
+    try:
+        groups = _dup_groups()
+    except Exception:
+        return jsonify(ok=False, error="Couldn't read your saved clips, so nothing is offered.")
+    if data.get("id"):
+        groups = [g for g in groups if g["id"] == data["id"]]
+    spares = _dup_spares(groups, which)
+    on_disk = {r: f for g in groups for r, f in g["files"].items()}
+    files = {r: on_disk[r][0] for r in spares}
+    size = sum(on_disk[r][0][0] for r in spares)
+    need = size + sum(on_disk[r][1] for r in spares)
+    marks = _latest_marks()
+    room = _bin_room(VIDEOS_ROOT)
+    token = uuid.uuid4().hex
+    not_learned = _picks_not_learned(list(files))
+    saved = _load_saved()
+    with _bulk_lock:
+        if {g["id"] for g in groups} & set(_ml_json("dup_ignore.json", [])):
+            return jsonify(ok=False, error="The list changed while it was being counted. Try again.")
+        _bulk["preview"] = {"token": token, "files": files, "need": need,
+                            "keepers": {r: (k, on_disk[k][0]) for r, k in spares.items()}}
+    return jsonify(ok=True, token=token, count=len(files), bytes=size,
+                   mine=sum(1 for r in files if r in marks), guessed=0, unchecked=0,
+                   kept_saved=sum(1 for g in groups for r in g["members"] if r in saved and r != g["keep"]),
+                   not_learned=not_learned,
+                   bin_room=room, bin_fits=room is not None and need <= room)
+
+
 @app.route("/api/triage/delete_creator", methods=["POST"])
 def api_triage_delete_creator():
     """Send an entire creator folder (downloads/videos/<creator>) to the Recycle Bin in
@@ -4578,9 +4783,12 @@ def api_triage_delete_creator():
                                folder)
     if refusal:
         return jsonify(ok=False, error=refusal), 200
+    inside = [f.relative_to(VIDEOS_ROOT).as_posix() for f in folder.rglob("*")
+              if f.is_file() and not f.name.endswith(".tags.json")]
     if not _recycle_unlocked(folder):
         return jsonify(ok=False, error="couldn't delete — files may be in use by an active "
                        "download. Block the poster or pause downloads, then retry."), 200
+    _log_delete(inside, "recycle", "creator")
     # purge caches
     with _lib_lock:
         before = len(_lib["items"])

@@ -551,3 +551,48 @@ def test_a_clip_deleted_before_its_turn_gets_no_tag_file(tmp_path, monkeypatch):
         tagger.tag_file(gone)
     assert not tagger.sidecar_for(gone).exists()
     sys.modules.pop("tagger", None)
+
+
+# ── feet ──────────────────────────────────────────────────────────────────────
+def test_bare_feet_are_recorded(detector):
+    seen = detector.presence([{"class": "FEET_EXPOSED", "score": 0.6},
+                              {"class": "FEET_COVERED", "score": 0.9}])
+    assert seen == {"FEET_EXPOSED": 0.6}
+
+
+def test_looking_for_feet_changes_nothing_else(tmp_path, monkeypatch):
+    detect = types.ModuleType("detect")
+    detect.MALE_EXPOSED = "male"
+    looked = []
+    detect.detect_image = lambda path: looked.append(path) or []
+    detect.presence = lambda dets: {"FEET_EXPOSED": 0.8}
+    monkeypatch.setitem(sys.modules, "detect", detect)
+    monkeypatch.delitem(sys.modules, "tagger", raising=False)
+    import tagger
+
+    monkeypatch.setattr(paths, "sample_frames", lambda video, n, out: ["f0", "f1"])
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"x")
+    side = tagger.sidecar_for(video)
+    mine = {"user_label": "dildo", "dick": {"present": False}, "dildo": {"present": True}, "labels": {}}
+    side.write_text(json.dumps(mine), encoding="utf-8")
+    tagger.look_for_feet(video)
+    after = json.loads(side.read_text(encoding="utf-8"))
+    assert after == {**mine, "labels": {"FEET_EXPOSED": 0.8}, "feet_checked": True}
+    looked.clear()
+    tagger.look_for_feet(video)                      # once is enough
+    assert looked == []
+    sys.modules.pop("tagger", None)
+
+
+def test_the_feet_pass_takes_only_tagged_videos_not_yet_looked_at(library, monkeypatch):
+    _old_tag(library.clip("old.mp4"))
+    _old_tag(library.clip("done.mp4"), feet_checked=True)
+    library.clip("never-tagged.mp4")                 # ordinary tagging will look at its feet
+    assert [pathlib.Path(p).name for p in tag_folder._collect(library.videos, feet=True)] == ["old.mp4"]
+    called = []
+    monkeypatch.setattr(tag_folder, "ProcessPoolExecutor", ThreadPoolExecutor)
+    monkeypatch.setattr(tag_folder, "_feet_worker",
+                        lambda path, frames: called.append(path) or (path, True, False, 0.0, False))
+    assert tag_folder.run_once(library.videos, 1, 5, feet=True) == 1
+    assert _progress()["mode"] == "feet" and len(called) == 1
