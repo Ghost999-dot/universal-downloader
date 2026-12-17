@@ -736,6 +736,66 @@ def test_the_feet_view_shows_clips_with_bare_feet(bulk, srv):
     assert bulk.preview(feet="yes")["count"] == 1 and p.exists()
 
 
+def _mark_feet(bulk, rel, on, headers=None):
+    return bulk.client.post("/api/triage/feet", json={"rel": rel, "on": on},
+                            headers=bulk.own if headers is None else headers)
+
+
+def _feet_shown(bulk):
+    j = bulk.client.get("/api/library2?feet=yes&limit=300", headers=bulk.own).get_json()
+    return sorted(r["rel"] for r in j["items"] if r["creator"] == "bulkmaker")
+
+
+def test_my_feet_mark_beats_the_detector(bulk, srv):
+    import json
+    bulk.clip("toes.mp4", dick=False)
+    wrong = "bulkmaker/toes.mp4"
+    data = json.loads(srv.TAGS_INDEX_F.read_text(encoding="utf-8"))
+    data["items"][wrong]["labels"] = {"FEET_EXPOSED": 0.9}
+    srv.TAGS_INDEX_F.write_text(json.dumps(data), encoding="utf-8")
+    srv._tags_cache.update(mtime=-1.0, items={})
+    missed = "bulkmaker/bbb.mp4"
+    try:
+        assert _mark_feet(bulk, missed, True).get_json() == {"ok": True, "feet": True}
+        assert _mark_feet(bulk, wrong, False).get_json() == {"ok": True, "feet": False}
+        assert _feet_shown(bulk) == [missed]
+        assert bulk.preview(feet="yes", creator="bulkmaker")["kept_saved"] == 1   # bbb is starred
+        rows = bulk.client.get("/api/library2?limit=300", headers=bulk.own).get_json()["items"]
+        feet = {r["rel"]: r["feet"] for r in rows if r["creator"] == "bulkmaker"}
+        assert feet[missed] is True and feet[wrong] is False
+    finally:
+        srv.FEET_F.unlink(missing_ok=True)
+
+
+def test_a_feet_mark_leaves_the_dick_verdict_alone(bulk, srv):
+    side = bulk.clips["guess"].with_name(bulk.clips["guess"].name + ".tags.json")
+    before = side.read_text(encoding="utf-8"), srv.TAGS_INDEX_F.read_text(encoding="utf-8")
+    labels = srv.USER_LABELS_F.read_bytes() if srv.USER_LABELS_F.exists() else None
+    try:
+        assert _mark_feet(bulk, "bulkmaker/aaa [AbCd1234-1].mp4", True).get_json()["ok"]
+        assert (side.read_text(encoding="utf-8"),
+                srv.TAGS_INDEX_F.read_text(encoding="utf-8")) == before
+        assert (srv.USER_LABELS_F.read_bytes() if srv.USER_LABELS_F.exists() else None) == labels
+    finally:
+        srv.FEET_F.unlink(missing_ok=True)
+
+
+def test_feet_marks_are_only_taken_from_the_app_for_real_clips(bulk, srv):
+    assert _mark_feet(bulk, "bulkmaker/bbb.mp4", True, headers={}).status_code == 403
+    assert _mark_feet(bulk, "bulkmaker/nope.mp4", True).get_json()["ok"] is False
+    assert not srv.FEET_F.exists()
+
+
+def test_an_unreadable_feet_list_blocks_deleting_by_feet(bulk, srv):
+    srv.FEET_F.write_text("{not json", encoding="utf-8")
+    try:
+        assert bulk.preview(feet="yes")["ok"] is False           # would ignore "no feet" marks
+        assert _mark_feet(bulk, "bulkmaker/bbb.mp4", True).get_json()["ok"] is False
+        assert srv.FEET_F.read_text(encoding="utf-8") == "{not json"
+    finally:
+        srv.FEET_F.unlink(missing_ok=True)
+
+
 def test_a_feet_scan_can_be_started_from_the_app(tagging):
     assert tagging.tag_now(feet=True)["ok"] is True
     assert "--feet" in tagging.started[0][0] and "--recheck" not in tagging.started[0][0]

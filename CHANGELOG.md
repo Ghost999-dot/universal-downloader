@@ -18,6 +18,9 @@ Dates are `YYYY-MM-DD`.
 - Every delete made from the app is now logged in `delete_log.jsonl`.
 
 ### Feet
+- A **Feet (4)** button in the preview marks or unmarks bare feet by hand. It sits on top of the
+  dick answer, and your call overrides the detector in the Feet filter. The checker does not
+  learn from these yet.
 - A **Bare feet shown** filter, and a **Scan for feet** button for videos checked before feet
   were recorded. The scan changes nothing else, and new videos are covered as they are tagged.
 

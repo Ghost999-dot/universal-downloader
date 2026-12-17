@@ -3715,6 +3715,24 @@ def _ensure_lib():
 
 
 FEET_MIN = 0.5      # how sure the detector must be before a clip counts as showing feet
+# The user's own feet / no-feet calls, {rel: bool}. Kept apart from the dick verdicts, so
+# marking feet never changes (or stands in for) what a clip was judged to be.
+FEET_F     = ML_DIR_APP / "user_feet.json"
+_feet_lock = threading.Lock()
+
+
+def _load_feet() -> dict:
+    """Missing file = no calls yet. A file that won't parse raises, like _load_saved."""
+    try:
+        return dict(json.loads(FEET_F.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+
+
+def _has_feet(rel, tag, marks) -> bool:
+    if rel in marks:
+        return bool(marks[rel])
+    return bool(tag) and (tag.get("labels") or {}).get("FEET_EXPOSED", 0) >= FEET_MIN
 
 
 def _filter_rows(items, idx, saved, args) -> list:
@@ -3725,6 +3743,12 @@ def _filter_rows(items, idx, saved, args) -> list:
     tagged = args.get("tagged") or "any"    # any|yes|no
     reviewed = args.get("reviewed") or "any"  # any|no|yes  (no = hide clips I've taught)
     saved_only = (args.get("saved") or "any") == "yes"
+    try:
+        marks = _load_feet()
+    except Exception:
+        if args.get("feet") == "yes":
+            raise               # without the "no feet" calls the list would be wrong
+        marks = {}
     rows = []
     for it in items:
         rel = it["rel"]; tag = idx.get(rel)
@@ -3759,10 +3783,11 @@ def _filter_rows(items, idx, saved, args) -> list:
             continue
         if dick == "no" and (not istagged or has or toy):
             continue
-        if args.get("feet") == "yes" and not (
-                istagged and (tag.get("labels") or {}).get("FEET_EXPOSED", 0) >= FEET_MIN):
+        feet = _has_feet(rel, tag, marks)
+        if args.get("feet") == "yes" and not feet:
             continue
         row = dict(it)
+        row["feet"] = feet
         row["tagged"] = istagged
         row["saved"] = rel in saved
         if tag:
@@ -4228,6 +4253,27 @@ def api_triage_label():
     return jsonify(ok=True, label=label, your_labels=your_labels)
 
 
+@app.route("/api/triage/feet", methods=["POST"])
+def api_triage_feet():
+    """The user says a clip does or doesn't show bare feet."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    rel = data.get("rel") or ""
+    if not _safe_media(rel):
+        return jsonify(ok=False, error="file not found"), 200
+    on = bool(data.get("on"))
+    with _feet_lock:
+        try:
+            marks = _load_feet()
+            marks[rel] = on
+            FEET_F.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_json(FEET_F, marks)
+        except Exception as e:
+            return jsonify(ok=False, error=str(e)[:200]), 200
+    return jsonify(ok=True, feet=on)
+
+
 @app.route("/api/triage/save", methods=["POST"])
 def api_triage_save():
     """Star or unstar a clip."""
@@ -4434,7 +4480,10 @@ def api_triage_bulk_preview():
         saved = _load_saved()
     except Exception:
         return jsonify(ok=False, error="Couldn't read your saved clips, so nothing is offered.")
-    rows = _filter_rows(items, _load_tags_index(), saved, args)
+    try:
+        rows = _filter_rows(items, _load_tags_index(), saved, args)
+    except Exception:
+        return jsonify(ok=False, error="Couldn't read your feet marks, so nothing is offered.")
     if len(items) > 1 and len(rows) == len(items):
         return jsonify(ok=False, error="That matches every video in the library. Narrow it first.")
     found = _listing([r["rel"] for r in rows if not r["saved"]])

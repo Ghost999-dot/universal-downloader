@@ -49,6 +49,7 @@ ml/sheets/
 ml/hls/
 ml/user_labels.jsonl
 ml/saved.json
+ml/user_feet.json
 ml/*.jsonl
 ml/tags_index.json
 ml/tag_progress.json

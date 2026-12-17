@@ -504,6 +504,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  #libPv .pvbar button,#libPv #pvSaveBtn,#pvFallback button,#pvFallback a{font:600 13px inherit;font-family:inherit;
    padding:9px 15px;border-radius:10px;border:1px solid #403755;background:#29233b;color:var(--text);cursor:pointer}
  #libPv button:hover,#pvFallback a:hover{filter:brightness(1.15);border-color:var(--accent-2)}
+ #libPv .pvbar button#pvFeetBtn[aria-pressed="true"]{background:#1d2c3f;color:#9cc7ff;border-color:#3b5a80}
  #libPv .pvbar button.pvdel{background:#3a1620;color:#ff9db0;border-color:#5a2230}
  #libPv .pvbar button.pvprimary,#pvFallback button.pvprimary{background:var(--accent);color:var(--on-accent);border-color:transparent}
  #libPv #pvSaveBtn[aria-pressed=true]{background:#42305f;border-color:var(--accent-2)}
@@ -636,6 +637,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
         <button class="pvnext" style="background:#1c3321;color:#7fd99a;border-color:rgba(100,220,140,.22)" onclick="pvLabel('real')" title="This is a real dick (key 1)">✓ Real dick (1)</button>
         <button class="pvnext" style="background:#331c1f;color:#ff9aa6;border-color:rgba(255,110,120,.22)" onclick="pvLabel('dildo')" title="This is a dildo/toy (key 2)">🔸 Dildo (2)</button>
         <button class="pvnext" onclick="pvLabel('none')" title="No dick here (key 3)">✗ No dick (3)</button>
+        <button class="pvnext" id="pvFeetBtn" onclick="pvToggleFeet()" aria-pressed="false" title="This clip shows bare feet. Press again if it doesn't. It doesn't change the dick answer (key 4)">Feet (4)</button>
       </div>
     </div>
     <aside class="libside">
@@ -1871,6 +1873,7 @@ function triPreview(i){
   _tri.subText=[it.creator,_fmtDur(it.duration),_fmtSz(it.size),checked].filter(Boolean).join(' · ');
   document.getElementById('pvClipSub').textContent=_tri.subText;
   _pvSaveUI(it);
+  _pvFeetUI(it);
   _triMarkActive();
   _pvPlay(it);
   // thumbnails for the seek bar: queued when the video starts (or after 5s if it can't)
@@ -1880,6 +1883,23 @@ function _pvSaveUI(it){
   const b=document.getElementById('pvSaveBtn');
   b.textContent=it.saved?'★ Saved':'☆ Save';
   b.setAttribute('aria-pressed',!!it.saved);
+}
+function _pvFeetUI(it){
+  const b=document.getElementById('pvFeetBtn');
+  b.textContent=it.feet?'✓ Feet (4)':'Feet (4)';
+  b.setAttribute('aria-pressed',!!it.feet);
+}
+// Feet is on top of the dick answer, so this stays on the clip instead of moving on.
+function pvToggleFeet(){
+  const it=_tri.items[_tri.pv];if(!it)return;
+  const on=!it.feet;
+  it.feet=on; _pvFeetUI(it);
+  const undo=why=>{ it.feet=!on; if(_tri.items[_tri.pv]===it)_pvFeetUI(it); toast('⚠ '+why,true); };
+  fetch('/api/triage/feet',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rel:it.rel,on})})
+    .then(r=>r.json()).then(j=>{
+      if(!j.ok){undo(j.error||'not saved');return;}
+      toast(on?'Marked: feet':'Marked: no feet');
+    }).catch(()=>undo('not saved (server busy?)'));
 }
 function pvToggleSave(){
   const it=_tri.items[_tri.pv];if(!it)return;
@@ -2097,6 +2117,7 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='1'){e.preventDefault();pvLabel('real');}
   else if(e.key==='2'){e.preventDefault();pvLabel('dildo');}
   else if(e.key==='3'){e.preventDefault();pvLabel('none');}
+  else if(e.key==='4'){e.preventDefault();pvToggleFeet();}
 });
 // ── Live view of a tagging pass ──
 const _tag={hidden:null, started:null, sumAt:0, pass:null, seen:[], mine:new Map()};
