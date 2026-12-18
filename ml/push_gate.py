@@ -23,19 +23,30 @@ import paths
 import find_duplicates as fd
 
 PUSHED = paths.ML_DIR / "pushed_fingerprints.json"      # {path: fingerprint} of everything cleared
+# The scan lets thumbnails differ by up to fd.THUMB_LOOSE bits to catch everything; re-saved copies
+# measured 9-37 bits apart. A gate runs on every download, so it looks at fewer, closer candidates.
+GATE_THUMB = 45
 SURE = 0.9999                                           # a dick call this certain needs no check
 
 
 def _tag(path: pathlib.Path) -> bool:
-    """Tag the file (the checker's answer lands in its tag file and the index)."""
+    """Tag the file if it isn't yet (its tag file holds the checker's answer)."""
     try:
         import tagger
-        import build_index
         tagger.tag_file(path)
-        build_index.update([path])
         return True
     except Exception:
         return False
+
+
+def _index(videos) -> None:
+    """Add newly tagged videos to the tag index in one write: rewriting the whole index for
+    every video made a batch take far longer than the checking itself."""
+    try:
+        import build_index
+        build_index.update([pathlib.Path(v) for v in videos])
+    except Exception:
+        pass
 
 
 def _digest(path: pathlib.Path) -> bytes:
@@ -58,24 +69,48 @@ def _fingerprint(path: pathlib.Path):
             "frames": [fd._pack(f) for f in frames]}
 
 
+def _safe_print(path: pathlib.Path):
+    """A video's fingerprint, or None for something that isn't one or can't be read."""
+    if not paths.is_video(path):
+        return None
+    try:
+        return _fingerprint(path)
+    except OSError:
+        return None
+
+
 def _alike_in_picture(mine, ref) -> bool:
     if abs(mine["dur"] - ref["dur"]) > fd.LENGTH_SLACK:
         return False
     a, b = fd._unpack(mine["thumb"]), fd._unpack(ref["thumb"])
-    if a is not None and b is not None and int((a != b).sum()) > fd.THUMB_LOOSE:
+    if a is not None and b is not None and int((a != b).sum()) > GATE_THUMB:
         return False
     frames = ref.get("frames")
     if frames is None:
-        frames = ref["frames"] = _frames_of(ref)
+        middle = len(fd.MOMENTS) // 2
+        if "_mid" not in ref:
+            ref["_mid"] = _moment(ref, middle)      # kept: the next video meets this one too
+        first = ref["_mid"]
+        mine_middle = fd._unpack(mine["frames"][middle])
+        if first is not None and mine_middle is not None \
+                and int((first != mine_middle).sum()) > fd.MATCH_WORST:
+            return False                # no match is possible: skip the other four
+        frames = ref["frames"] = _frames_of(ref, middle, fd._pack(first))
     return fd.same_picture([fd._unpack(x) for x in mine["frames"]],
                            [fd._unpack(x) for x in frames or []])
 
 
-def _frames_of(ref):
+def _moment(ref, index):
+    path = ref.get("path")
+    return fd._frame(path, ref["dur"] * fd.MOMENTS[index]) if path else None
+
+
+def _frames_of(ref, done=None, packed=None):
     path = ref.get("path")
     if not path:
         return None
-    return [fd._pack(fd._frame(path, ref["dur"] * at)) for at in fd.MOMENTS]
+    return [packed if i == done else fd._pack(fd._frame(path, ref["dur"] * at))
+            for i, at in enumerate(fd.MOMENTS)]
 
 
 def _refresh_cache(workers: int = 3) -> dict:
@@ -144,12 +179,25 @@ def _copy_of(mine, path, refs):
                     return ref["label"]
             elif ref.get("quick") == mine["quick"]:
                 return ref["label"]
-    for ref in refs:
-        if ref["library"] and not (abs(ref["dur"] - mine["dur"]) <= fd.LENGTH_SLACK):
-            continue
+    near = [r for r in refs if not r["library"] or abs(r["dur"] - mine["dur"]) <= fd.LENGTH_SLACK]
+    with ThreadPoolExecutor(3) as ex:                   # the middle moments are read in parallel
+        list(ex.map(lambda r: _prefetch(mine, r), near))
+    for ref in near:
         if _alike_in_picture(mine, ref) and (not ref["library"] or _still_there(ref)):
             return ref["label"]
     return None
+
+
+def _prefetch(mine, ref) -> None:
+    """Read the middle moment of a close candidate so the comparison can rule it out."""
+    if ref.get("frames") is None and "_mid" not in ref and _thumb_close(mine, ref):
+        ref["_mid"] = _moment(ref, len(fd.MOMENTS) // 2)
+
+
+def _thumb_close(mine, ref) -> bool:
+    a, b = fd._unpack(mine["thumb"]), fd._unpack(ref["thumb"])
+    return abs(mine["dur"] - ref["dur"]) <= fd.LENGTH_SLACK and (
+        a is None or b is None or int((a != b).sum()) <= GATE_THUMB)
 
 
 def _found(path: pathlib.Path) -> dict:
@@ -178,20 +226,28 @@ def check(files) -> dict:
     cache = _refresh_cache() if found else {}
     here = set(found)                           # judged against each other below, not the library
     batch = []                                  # cleared in this very check
+    base = _references(here, cache)             # the library and what was sent, built once
+    fresh = []                                  # tagged just now: for the index
+    with ThreadPoolExecutor(3) as ex:           # reading five moments of each video is the slow part
+        prints = dict(zip(found, ex.map(_safe_print, found)))
     for p in found:
         key = str(p)
-        if not _tag(p):
+        had = pathlib.Path(key + ".tags.json").exists()
+        if _tag(p):
+            if not had:
+                fresh.append(p)
+        else:
             out[key] = {"verdict": "unchecked", "reason": "could not be tagged"}
             continue
         tagged = _found(p)
         if not paths.is_video(p):
             out[key] = {"verdict": "clear", "dick": tagged}     # a picture or sound: nothing to compare
             continue
-        mine = _fingerprint(p)
+        mine = prints.get(p)
         if mine is None:
             out[key] = {"verdict": "unchecked", "reason": "could not read the video"}
             continue
-        refs = _references(here, cache) + batch
+        refs = base + batch
         of = _copy_of(mine, p, refs)
         if of:
             out[key] = {"verdict": "duplicate", "of": of, "dick": tagged}
@@ -199,6 +255,8 @@ def check(files) -> dict:
         out[key] = {"verdict": "clear", "dick": tagged}
         pushed[key] = mine
         batch.append(dict(mine, label=p.name, path=None, library=False, frames=mine["frames"]))
+    if fresh:
+        _index(fresh)
     try:
         paths.save_json(PUSHED, pushed)
     except OSError:

@@ -132,6 +132,54 @@ def test_the_verdict_says_what_the_tagger_found_and_how_sure_it_was(lib, present
     assert verdicts(new)[str(new)]["dick"] == expect
 
 
+def test_the_tag_index_is_rewritten_once_per_batch_not_once_per_video(lib, monkeypatch):
+    calls = []
+    monkeypatch.setattr(gate, "_index", lambda videos: calls.append(list(videos)))
+
+    def tag(path):
+        pathlib.Path(str(path) + ".tags.json").write_text("{}")      # tagged just now
+        return True
+
+    monkeypatch.setattr(gate, "_tag", tag)
+    files = [_make(lib / "maker" / f"{name}.mp4", source=src)
+             for name, src in (("a", "testsrc"), ("b", "testsrc2"), ("c", "smptebars"))]
+    verdicts(*files)
+    assert len(calls) == 1 and len(calls[0]) == 3
+
+
+def test_a_video_tagged_earlier_is_not_added_to_the_index_again(lib, monkeypatch):
+    calls = []
+    monkeypatch.setattr(gate, "_index", lambda videos: calls.append(list(videos)))
+    new = _make(lib / "maker" / "new.mp4")
+    pathlib.Path(str(new) + ".tags.json").write_text("{}")
+    verdicts(new)
+    assert calls == []
+
+
+def test_a_different_video_of_the_same_length_costs_one_frame_not_five(lib, monkeypatch):
+    mine_path = _make(lib / "maker" / "mine.mp4")
+    other = _make(lib / "maker" / "other.mp4", source="testsrc2")
+    mine, ref = gate._fingerprint(mine_path), gate._fingerprint(other)
+    ref = {"dur": ref["dur"], "thumb": None, "frames": None, "path": other, "size": ref["size"],
+           "library": True}
+    seen = []
+    real = dup._frame
+    monkeypatch.setattr(dup, "_frame", lambda path, at: seen.append(at) or real(path, at))
+    assert gate._alike_in_picture(mine, ref) is False
+    assert len(seen) == 1
+
+
+def test_candidates_are_narrowed_by_a_tighter_thumbnail_test_than_the_scan_uses(lib, monkeypatch):
+    mine_path = _make(lib / "maker" / "mine.mp4")
+    mine = gate._fingerprint(mine_path)
+    far = dup._unpack(mine["thumb"]).copy()
+    far[:gate.GATE_THUMB + 8] = ~far[:gate.GATE_THUMB + 8]          # too different to be a copy
+    ref = {"dur": mine["dur"], "thumb": dup._pack(far), "frames": mine["frames"], "path": None,
+           "size": 1, "library": True}
+    monkeypatch.setattr(dup, "_frame", lambda *a: pytest.fail("no frame should be read"))
+    assert gate._alike_in_picture(mine, ref) is False
+
+
 def test_a_file_that_has_gone_is_reported_gone(lib):
     assert verdicts(lib / "nothing.mp4")[str(lib / "nothing.mp4")]["verdict"] == "gone"
 

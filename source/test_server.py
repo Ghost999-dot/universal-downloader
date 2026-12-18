@@ -10,7 +10,7 @@ to itself, loads JSON caches). To avoid polluting source/, we copy server.py int
 temp dir and import the COPY there, so all side-effect files land in the temp dir.
 Tests are deterministic — no network, no real downloads, no time/random dependence.
 """
-import importlib.util, os, shutil, sys, tempfile, types
+import importlib.util, json, os, shutil, sys, tempfile, types
 import pytest
 
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")
@@ -842,6 +842,95 @@ def pusher(srv, tmp_path, monkeypatch):
     yield types.SimpleNamespace(video=video, asked=asked, verdicts=verdicts, queued=queued)
 
 
+# ── Telegram albums: up to 10 cleared videos go out as one grouped post ──
+class _FakeTG:
+    """Stands in for the Telethon client: records every send, can be told to fail."""
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    async def send_file(self, entity, file, caption=None, **kw):
+        self.calls.append((file, caption))
+        err = self.fail(file) if self.fail else None
+        if err:
+            raise err
+
+
+@pytest.fixture
+def album(srv, pusher, monkeypatch):
+    monkeypatch.setattr(srv, "TG_DELETE_AFTER", True)
+    monkeypatch.setattr(srv, "_TG_RETRY_SLEEP", 0, raising=False)
+    monkeypatch.setattr(srv, "TG_ALBUM_WAIT", 0.05, raising=False)
+    monkeypatch.setattr(srv, "_tg_state", dict(srv._tg_state, sent=0, failed=0, error=""))
+    import asyncio
+    return types.SimpleNamespace(
+        run=lambda client, batch: asyncio.run(srv._tg_send_batch(client, "chat", batch)),
+        videos=lambda n: [pusher.video(f"v{i}.mp4") for i in range(n)])
+
+
+def test_an_album_takes_ten_at_a_time_and_leaves_the_rest(srv, pusher, album):
+    vids = album.videos(25)
+    for v in vids:
+        srv._tg_queue.put((str(v), "cap"))
+    first = srv._tg_queue.get()
+    batch = srv._tg_take_batch(first)
+    assert len(batch) == 10 and batch[0] == first
+    assert srv._tg_queue.qsize() == 15
+
+
+def test_a_short_album_goes_out_rather_than_waiting_for_ten(srv, pusher, album):
+    for v in album.videos(3):
+        srv._tg_queue.put((str(v), "cap"))
+    batch = srv._tg_take_batch(srv._tg_queue.get())
+    assert len(batch) == 3
+
+
+def test_ten_videos_are_sent_as_one_album_and_deleted_after(srv, pusher, album):
+    vids = album.videos(10)
+    tg = _FakeTG()
+    album.run(tg, [(str(v), "cap") for v in vids])
+    assert len(tg.calls) == 1 and tg.calls[0][0] == [str(v) for v in vids]
+    assert all(not v.exists() for v in vids)
+    assert srv._tg_state["sent"] == 10 and srv._tg_state["failed"] == 0
+
+
+def test_a_lone_video_is_sent_as_a_plain_file(srv, pusher, album):
+    (v,) = album.videos(1)
+    tg = _FakeTG()
+    album.run(tg, [(str(v), "cap")])
+    assert tg.calls[0][0] == str(v) and not v.exists()
+
+
+def test_a_bad_video_does_not_hold_back_the_rest_of_its_album(srv, pusher, album):
+    vids = album.videos(4)
+    bad = str(vids[2])
+    tg = _FakeTG(fail=lambda f: RuntimeError("too big") if (isinstance(f, list) or f == bad) else None)
+    album.run(tg, [(str(v), "cap") for v in vids])
+    assert [v.exists() for v in vids] == [False, False, True, False]
+    assert srv._tg_state["sent"] == 3 and srv._tg_state["failed"] == 1
+
+
+def test_nothing_is_deleted_until_the_album_is_confirmed(srv, pusher, album):
+    vids = album.videos(3)
+    tg = _FakeTG(fail=lambda f: RuntimeError("down"))
+    album.run(tg, [(str(v), "cap") for v in vids])
+    assert all(v.exists() for v in vids) and srv._tg_state["failed"] == 3
+
+
+def test_missing_files_are_skipped_and_the_rest_still_go(srv, pusher, album):
+    vids = album.videos(3)
+    vids[1].unlink()
+    tg = _FakeTG()
+    album.run(tg, [(str(v), "cap") for v in vids])
+    assert tg.calls[0][0] == [str(vids[0]), str(vids[2])]
+
+
+def test_uploaded_videos_stay_when_delete_after_is_off(srv, pusher, album, monkeypatch):
+    monkeypatch.setattr(srv, "TG_DELETE_AFTER", False)
+    vids = album.videos(2)
+    album.run(_FakeTG(), [(str(v), "cap") for v in vids])
+    assert all(v.exists() for v in vids)
+
+
 def test_a_finished_download_is_held_not_sent(pusher, srv):
     v = pusher.video("a.mp4")
     srv._tg_enqueue(v, "cap")
@@ -849,11 +938,36 @@ def test_a_finished_download_is_held_not_sent(pusher, srv):
     assert srv._tg_state["held"] == 1
 
 
-def test_a_cleared_video_is_sent_and_no_longer_held(pusher, srv):
+def test_a_cleared_video_is_queued_and_stays_listed_until_it_is_uploaded(pusher, srv):
     v = pusher.video("a.mp4")
     srv._tg_enqueue(v, "cap")
     srv._gate_once()
-    assert pusher.queued() == [str(v)] and srv._tg_hold == {}
+    assert pusher.queued() == [str(v)]
+    assert srv._tg_hold[str(v)]["state"] == "cleared" and srv._tg_state["held"] == 0
+
+
+def test_cleared_videos_are_queued_again_after_a_restart(pusher, srv):
+    a, b, c = pusher.video("a.mp4"), pusher.video("b.mp4"), pusher.video("c.mp4")
+    for v in (a, b, c):
+        srv._tg_enqueue(v, "cap")
+    pusher.verdicts[str(c)] = {"verdict": "duplicate", "of": "x.mp4"}
+    srv._gate_once()
+    assert sorted(pusher.queued()) == sorted([str(a), str(b)])      # the queue is lost on a restart...
+    srv._tg_hold.clear()
+    srv._hold_load()                                               # ...but the saved list brings them back
+    assert sorted(pusher.queued()) == sorted([str(a), str(b)])
+    assert srv._tg_hold[str(c)]["state"] == "duplicate"
+
+
+def test_an_uploaded_video_leaves_the_saved_list_and_a_failed_one_stays(srv, pusher, album):
+    ok, bad = album.videos(2)
+    for v in (ok, bad):
+        srv._tg_hold[str(v)] = {"caption": "c", "state": "cleared", "tries": 0, "since": 0}
+    tg = _FakeTG(fail=lambda f: RuntimeError("no") if (isinstance(f, list) or f == str(bad)) else None)
+    album.run(tg, [(str(ok), "c"), (str(bad), "c")])
+    assert str(ok) not in srv._tg_hold and srv._tg_hold[str(bad)]["state"] == "cleared"
+    saved = json.loads(srv.TG_HOLD_F.read_text(encoding="utf-8"))
+    assert str(ok) not in saved and str(bad) in saved
 
 
 def test_a_duplicate_stays_on_the_pc_and_is_not_asked_about_again(pusher, srv):
@@ -1007,6 +1121,41 @@ def test_the_library_can_show_only_what_is_waiting_for_my_check(pusher, srv):
         v.unlink(missing_ok=True)
         other.unlink(missing_ok=True)
         srv._rebuild_lib()
+
+
+def test_the_oldest_library_videos_can_be_fed_into_the_tunnel(pusher, srv):
+    import os, pathlib
+    made = []
+    try:
+        for n, name in enumerate(["old1.mp4", "old2.mp4", "old3.mp4", "new1.mp4"]):
+            p = srv.VIDEOS_ROOT / "tunnel" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"x" * 10)
+            os.utime(p, (1_000_000 + n, 1_000_000 + n))
+            made.append(p)
+        srv._set_saved("tunnel/old1.mp4", True)             # saved clips are never sent or deleted
+        srv._rebuild_lib()
+        c, own = srv.app.test_client(), {"Origin": f"http://{srv.HOST}:{srv.PORT}"}
+        assert c.post("/api/telegram/send_library", json={"count": 2}).status_code == 403
+        j = c.post("/api/telegram/send_library", json={"count": 2, "under": "tunnel"}, headers=own).get_json()
+        assert j["ok"] and j["added"] == 2
+        assert sorted(pathlib.Path(k).name for k in srv._tg_hold) == ["old2.mp4", "old3.mp4"]
+        j = c.post("/api/telegram/send_library", json={"count": 2, "under": "tunnel"}, headers=own).get_json()
+        assert j["added"] == 1 and sorted(pathlib.Path(k).name for k in srv._tg_hold) == [
+            "new1.mp4", "old2.mp4", "old3.mp4"]               # none twice, the saved one never
+        assert c.post("/api/telegram/send_library", json={"count": 0}, headers=own).get_json()["ok"] is False
+    finally:
+        srv._set_saved("tunnel/old1.mp4", False)
+        for p in made:
+            p.unlink(missing_ok=True)
+        srv._rebuild_lib()
+
+
+def test_nothing_is_fed_in_when_telegram_is_off(pusher, srv, monkeypatch):
+    monkeypatch.setattr(srv, "TG_ENABLED", False)
+    r = srv.app.test_client().post("/api/telegram/send_library", json={"count": 5},
+                                   headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"}).get_json()
+    assert r["ok"] is False and srv._tg_hold == {}
 
 
 def test_held_videos_survive_a_restart(pusher, srv):

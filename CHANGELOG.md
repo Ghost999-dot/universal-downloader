@@ -14,6 +14,12 @@ Dates are `YYYY-MM-DD`.
   and checked against your library and everything already sent; only a video that is not a
   copy is uploaded (and then deleted from the PC). Copies stay on the PC and the Telegram pill
   counts them. Videos that couldn't be checked also stay.
+- Videos go to Telegram as **albums of up to 10**, one grouped post instead of ten. A short album
+  is sent rather than waiting for ten. If an album fails, its videos are sent one at a time so a
+  single bad file can't hold back the rest. A video is only deleted after Telegram confirms it.
+- Cleared videos stay on the saved list until they are uploaded, so a restart no longer loses
+  the ones waiting in the queue.
+- **Send the first N library videos** through the same checks (`/api/telegram/send_library`).
 
 ### Faster updates
 - The screen refreshes about twice as often: downloads every half second while active,

@@ -1343,6 +1343,17 @@ def _hold_load():
     with _tg_hold_lock:
         _tg_hold.update({k: v for k, v in data.items() if isinstance(v, dict)})
         _hold_count()
+        for k, v in _tg_hold.items():       # cleared before a restart but never uploaded: queue again
+            if v.get("state") == "cleared":
+                _tg_queue.put((k, v.get("caption") or Path(k).stem))
+        _tg_state["pending"] = _tg_queue.qsize()
+
+def _hold_release(paths):
+    """These videos are uploaded (or gone): take them off the saved list."""
+    with _tg_hold_lock:
+        for p in paths:
+            _tg_hold.pop(p, None)
+        _hold_save()
 
 def _tg_enqueue(path, caption=""):
     """Hold a finished file until it is cleared for upload (no-op unless Telegram is enabled)."""
@@ -1413,6 +1424,47 @@ def _run_gate(files):
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return json.loads(out.read_text(encoding="utf-8"))
 
+@app.route("/api/telegram/send_library", methods=["POST"])
+def api_telegram_send_library():
+    """Feed the oldest library videos into the tunnel (tag, check, then send). Saved clips and
+    ones already in the tunnel are skipped."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    if not TG_ENABLED:
+        return jsonify(ok=False, error="Telegram push is off.")
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        count = int(data.get("count") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    if not 1 <= count <= 5000:
+        return jsonify(ok=False, error="count must be between 1 and 5000")
+    under = str(data.get("under") or "").strip("/")
+    try:
+        saved = _load_saved()
+    except Exception:
+        return jsonify(ok=False, error="Couldn't read your saved clips, so nothing was added.")
+    with _lib_lock:
+        rows = list(_lib["items"])
+    rows.sort(key=lambda r: (r["mtime"], r["rel"]))
+    added = 0
+    with _tg_hold_lock:
+        for r in rows:
+            if added >= count:
+                break
+            rel = r["rel"]
+            path = str(VIDEOS_ROOT / rel)
+            if rel in saved or path in _tg_hold or (under and not rel.startswith(under + "/")):
+                continue
+            stem = Path(rel).stem
+            _tg_hold[path] = {"caption": f"{r['creator'] + ' · ' if r['creator'] else ''}{stem}",
+                              "since": int(time.time()), "state": "waiting", "tries": 0}
+            added += 1
+        _hold_count()
+        _hold_save()
+    return jsonify(ok=True, added=added, waiting=_tg_state["held"])
+
+
 def _gate_once() -> int:
     """Check one batch of waiting videos; send the cleared ones. Returns how many were checked."""
     with _tg_hold_lock:
@@ -1441,7 +1493,7 @@ def _gate_once() -> int:
             elif v == "clear" and d.get("present") and not d.get("mine"):
                 held["state"] = "verify"            # not sure: waits for my answer
             elif v == "clear":
-                _tg_hold.pop(path)
+                held["state"] = "cleared"           # stays listed (and saved) until Telegram confirms it
                 _tg_queue.put((path, held["caption"]))
             elif v == "gone":
                 _tg_hold.pop(path)
@@ -1483,6 +1535,74 @@ async def _tg_resolve_chat(client, chat):
         pass
     return None
 
+TG_ALBUM = 10               # Telegram's limit for one grouped post
+TG_ALBUM_WAIT = 3.0         # seconds to wait for more videos before sending a short album
+_TG_RETRY_SLEEP = 5
+
+def _tg_take_batch(first, limit=None, wait=None):
+    """Collect up to `limit` queued videos (starting with `first`) for one album. Waits
+    briefly for stragglers, but a short album goes out rather than sitting around."""
+    limit = limit or TG_ALBUM
+    wait = TG_ALBUM_WAIT if wait is None else wait
+    batch = [first]
+    deadline = time.time() + wait
+    while len(batch) < limit:
+        try:
+            batch.append(_tg_queue.get(timeout=max(0.0, deadline - time.time())))
+        except queue.Empty:
+            break
+    _tg_state["pending"] = _tg_queue.qsize()
+    return batch
+
+async def _tg_upload(client, entity, files, captions):
+    """One send (single file or an album) with 3 tries. True only once Telegram confirmed it."""
+    import asyncio
+    for _ in range(3):
+        try:
+            await client.send_file(entity, files[0] if len(files) == 1 else files,
+                                   caption=captions[0] if len(files) == 1 else captions,
+                                   supports_streaming=True, part_size_kb=512,
+                                   force_document=False)
+            return True
+        except Exception as e:
+            secs = getattr(e, "seconds", None)          # Telethon's FloodWaitError carries .seconds
+            if secs:
+                _log(f"telegram flood-wait {secs}s"); await asyncio.sleep(secs + 2)
+            else:
+                _tg_state["error"] = str(e)[:200]; _log(f"telegram send fail: {e}")
+                await asyncio.sleep(_TG_RETRY_SLEEP)
+    return False
+
+def _tg_done(path):
+    _tg_state["sent"] += 1; _tg_state["last"] = path.name; _tg_state["error"] = ""
+    if TG_DELETE_AFTER:                  # only ever reached after Telegram confirmed the send
+        try: path.unlink()
+        except Exception as e: _log(f"telegram: uploaded but couldn't delete {path.name}: {e}")
+    _log(f"telegram: sent {path.name}")
+
+async def _tg_send_batch(client, entity, batch):
+    """Send up to 10 videos as one album. If the album can't go through, fall back to one at a
+    time so a single bad video can't hold back the other nine."""
+    items = [(Path(p), (c or "")[:1000], p) for p, c in batch if Path(p).exists()]
+    finished = [p for p, _ in batch if not Path(p).exists()]     # gone from disk: nothing to send
+    try:
+        if items:
+            paths = [str(p) for p, _, _ in items]
+            caps = [c for _, c, _ in items]
+            if await _tg_upload(client, entity, paths, caps):
+                for p, _, key in items:
+                    _tg_done(p); finished.append(key)
+            elif len(items) == 1:
+                _tg_state["failed"] += 1     # stays on disk and on the saved list for a later retry
+            else:
+                for p, c, key in items:
+                    if await _tg_upload(client, entity, [str(p)], [c]):
+                        _tg_done(p); finished.append(key)
+                    else:
+                        _tg_state["failed"] += 1
+    finally:
+        _hold_release(finished)
+
 def _telegram_worker():
     """Background uploader: connects once, then drains _tg_queue forever."""
     try:
@@ -1513,32 +1633,9 @@ def _telegram_worker():
         _log(f"telegram: ready -> sending to {_tg_state['chat']!r}")
 
         while True:
-            path, caption = await loop.run_in_executor(None, _tg_queue.get)   # block off the event loop
-            _tg_state["pending"] = _tg_queue.qsize()
-            p = Path(path)
-            if not p.exists():
-                continue
-            sent = False
-            for tries in range(3):
-                try:
-                    await client.send_file(entity, str(p), caption=caption[:1000],
-                                           supports_streaming=True, part_size_kb=512,
-                                           force_document=False)
-                    sent = True
-                    break
-                except FloodWaitError as fw:
-                    _log(f"telegram flood-wait {fw.seconds}s"); await asyncio.sleep(fw.seconds + 2)
-                except Exception as e:
-                    _tg_state["error"] = str(e)[:200]; _log(f"telegram send fail: {e}")
-                    await asyncio.sleep(5)
-            if sent:
-                _tg_state["sent"] += 1; _tg_state["last"] = p.name; _tg_state["error"] = ""
-                if TG_DELETE_AFTER:
-                    try: p.unlink()
-                    except Exception as e: _log(f"telegram: uploaded but couldn't delete {p.name}: {e}")
-                _log(f"telegram: sent {p.name}")
-            else:
-                _tg_state["failed"] += 1                # leave the file on disk for a later manual retry
+            first = await loop.run_in_executor(None, _tg_queue.get)   # block off the event loop
+            batch = await loop.run_in_executor(None, _tg_take_batch, first)
+            await _tg_send_batch(client, entity, batch)
 
     try:
         loop.run_until_complete(_run())
