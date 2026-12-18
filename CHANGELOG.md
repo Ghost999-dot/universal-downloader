@@ -9,11 +9,22 @@ Dates are `YYYY-MM-DD`.
 
 ## [Unreleased]
 
+### Telegram push
+- A finished download is no longer sent the moment it lands. It waits until it has been tagged
+  and checked against your library and everything already sent; only a video that is not a
+  copy is uploaded (and then deleted from the PC). Copies stay on the PC and the Telegram pill
+  counts them. Videos that couldn't be checked also stay.
+
+### Faster updates
+- The screen refreshes about twice as often: downloads every half second while active,
+  scans every second.
+- The Duplicates view no longer takes several seconds to load when there are thousands of sets.
+
 ### Duplicates
 - A **Duplicates** view finds identical files and copies re-saved at another size or quality,
   and shows each set side by side with the copy that stays marked.
-- Delete the identical ones or every spare in one go, or one set at a time, through the same
-  type-the-number box. A set can be marked **Not duplicates** and is never offered again.
+- **Delete exact duplicates** or **Delete all not marked KEEP** in one go, or one set at a
+  time, through the same type-the-number box. A set can be marked **Not duplicates** and is never offered again.
 - Saved clips are never deleted, and nothing is deleted if the copy being kept has gone.
 - Every delete made from the app is now logged in `delete_log.jsonl`.
 

@@ -29,7 +29,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
       - name: Run tests
-        run: python -m pytest source/test_server.py ml/test_ml.py ml/test_duplicates.py -v
+        run: python -m pytest source/test_server.py ml/test_ml.py ml/test_duplicates.py ml/test_push_gate.py -v
 
   userscript:
     name: userscript syntax check

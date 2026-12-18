@@ -538,6 +538,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
       <option value="any">All</option>
       <option value="mine_no">🆕 Not taught by me</option>
       <option value="mine_yes">✔ Marked by me</option>
+      <option value="verify">⏳ Waiting for my check</option>
       <option value="yes">Checked</option>
       <option value="no">Not checked</option>
     </select>
@@ -585,10 +586,11 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
   <div id="dupView" hidden>
     <div class="duptop">
       <button type="button" id="dupScanBtn" onclick="dupScan()">Scan for duplicates</button>
-      <button type="button" class="danger" id="dupIdBtn" onclick="dupClear('identical')" disabled>Delete identical copies</button>
-      <button type="button" class="danger" id="dupAllBtn" onclick="dupClear('all')" disabled>Delete all spare copies</button>
+      <button type="button" class="danger" id="dupIdBtn" onclick="dupClear('identical')" disabled>Delete exact duplicates</button>
+      <button type="button" class="danger" id="dupAllBtn" onclick="dupClear('all')" disabled>Delete all not marked KEEP</button>
       <span id="dupStatus" role="status"></span>
     </div>
+    <p style="margin:0 0 10px;font-size:12px;color:var(--dim)">The one marked <b>KEEP</b> is never deleted, and neither are saved clips. <b>Exact duplicates</b> are the very same file twice. <b>Look-alikes</b> have the same picture but were saved differently, such as at another size or quality.</p>
     <div id="dupList"></div>
     <button type="button" id="dupMore" hidden onclick="dupLoad(true)">Show more</button>
   </div>
@@ -837,11 +839,17 @@ function renderTelegram(t){
   const pill=document.getElementById("pillTelegram"); if(!pill) return;
   if(!t || !t.enabled){ pill.style.display="none"; return; }
   pill.style.display="";
-  const sent=t.sent||0, pend=t.pending||0, fail=t.failed||0;
+  const sent=t.sent||0, pend=t.pending||0, fail=t.failed||0, held=t.held||0, dup=t.duplicates||0, unc=t.unchecked||0, ver=t.verify||0, del_=t.auto_deleted||0;
   if(t.ready){
     pill.className="pill ok";
-    pill.textContent=`✈ Telegram ✓ ${sent} sent`+(pend?` · ${pend} queued`:"")+(fail?` · ${fail} failed`:"");
-    pill.title=`Pushing finished downloads to “${t.chat||"?"}”`+(t.delete_after?" and deleting the local copy.":".")
+    pill.textContent=`✈ Telegram ✓ ${sent} sent`+(pend?` · ${pend} sending`:"")+(held?` · ${held} being checked`:"")
+      +(ver?` · ${ver} waiting for your check`:"")+(del_?` · ${del_} deleted`:"")+(dup?` · ${dup} duplicates kept`:"")+(unc?` · ${unc} unchecked`:"")+(fail?` · ${fail} failed`:"");
+    pill.title=`Videos are tagged and checked for duplicates first, then pushed to “${t.chat||"?"}”`
+              +(t.delete_after?" and deleted from this PC once the upload finishes.":".")
+              +(ver?`\n${ver} videos the checker thinks have a dick but isn't sure about wait in Library > “Waiting for my check”. Your answer deletes them (real) or sends them (anything else), and the checker learns from it.`:"")
+              +(del_?`\n${del_} videos the checker was sure have a dick were moved to the Recycle Bin, not sent.`:"")
+              +(dup?`\n${dup} copies of videos already in your library or already sent were kept here, not sent.`:"")
+              +(unc?`\n${unc} could not be checked and were kept here.`:"")
               +(t.last?`\nLast sent: ${t.last}`:"");
   }else{
     pill.className="pill no";
@@ -1090,17 +1098,17 @@ const _cardNodes=new Map();   // job id -> live card element
 async function poll(){try{const r=await fetch("/api/jobs");if(r.ok)renderJobs(await r.json());}catch{}}
 
 // ── Adaptive, visibility-aware polling ──────────────────────────────────────
-// Poll fast (1s) only while work is active; back off to 4s when idle; nearly
+// Poll fast (0.5s) only while work is active; back off to 2s when idle; nearly
 // stop (15s) when the tab is hidden. setTimeout-after-await prevents request
 // pile-up if the server is briefly slow. Cuts background load dramatically.
 let _jobsTimer=null, _slowTimer=null;
 function jobsDelay(){
   if(document.hidden) return 15000;
   if(document.body.classList.contains('mode-lib')) return 10000;   // the job list isn't on screen
-  return renderJobs._active ? 1000 : 4000;
+  return renderJobs._active ? 500 : 2000;
 }
 function scheduleJobs(){ clearTimeout(_jobsTimer); _jobsTimer=setTimeout(async()=>{ await poll(); scheduleJobs(); }, jobsDelay()); }
-function scheduleSlow(){ clearTimeout(_slowTimer); _slowTimer=setTimeout(()=>{ if(!document.hidden){ loadInfo(); loadLibrary(); } scheduleSlow(); }, document.hidden?20000:5000); }
+function scheduleSlow(){ clearTimeout(_slowTimer); _slowTimer=setTimeout(()=>{ if(!document.hidden){ loadInfo(); loadLibrary(); } scheduleSlow(); }, document.hidden?20000:2500); }
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden){ poll(); loadInfo(); loadLibrary(); scheduleJobs(); scheduleSlow(); } });
 poll(); scheduleJobs();
 
@@ -1544,6 +1552,7 @@ function _triFilterParams(){
   const tg=document.getElementById('triTagged').value;
   if(tg==='mine_no'){ p.set('reviewed','no'); p.set('tagged','any'); }   // hide clips I've taught
   else if(tg==='mine_yes'){ p.set('reviewed','yes'); p.set('tagged','any'); }
+  else if(tg==='verify'){ p.set('reviewed','verify'); p.set('tagged','any'); }
   else p.set('tagged',tg);
   p.set('sort',document.getElementById('triSort').value);
   if(_tri.savedOnly)p.set('saved','yes');
@@ -2319,22 +2328,22 @@ async function dupLoad(more){
   j.groups.forEach(g=>list.appendChild(dupGroup(g)));
   _dup.shown+=j.groups.length;
   document.getElementById('dupMore').hidden=_dup.shown>=j.total_groups;
-  for(const [id,which,text] of [['dupIdBtn','identical','Delete identical copies'],['dupAllBtn','all','Delete all spare copies']]){
+  for(const [id,which,text] of [['dupIdBtn','identical','Delete exact duplicates'],['dupAllBtn','all','Delete all not marked KEEP']]){
     const b=document.getElementById(id), s=j.spare[which];
     b.disabled=!s.count;b.textContent=s.count?`${text} (${n(s.count)} · ${_size(s.bytes)})`:text;
   }
   document.getElementById('dupScanBtn').disabled=j.running;
   status.textContent=j.running
-    ?`${p.phase||'looking'}… ${p.total?`${n(p.done)} of ${n(p.total)} · `:''}${n(j.total_groups)} groups so far`
+    ?`${p.phase||'looking'}… ${p.total?`${n(p.done)} of ${n(p.total)} · `:''}${n(j.total_groups)} sets so far`
     :p.phase==='stopped'?'The last scan stopped early. Scan again to carry on.'
-    :j.scanned?`${n(j.total_groups)} groups. Green border = the copy that stays.`:'Not scanned yet.';
-  if(j.running&&_dup.open)_dup.timer=setTimeout(dupLoad,5000);
+    :j.scanned?`${n(j.total_groups)} sets`:'Not scanned yet.';
+  if(j.running&&_dup.open)_dup.timer=setTimeout(dupLoad,2000);
 }
 function dupGroup(g){
   const box=document.createElement('div');box.className='dupgroup';
   box.innerHTML=`<div class="duphead"><b></b><span></span><span class="grow"></span>
-    <button type="button" class="act no">Not duplicates</button><button type="button" class="act danger del">Delete spares</button></div><div class="duprow"></div>`;
-  box.querySelector('b').textContent=g.identical?'Identical files':'Look-alike';
+    <button type="button" class="act no">Not duplicates</button><button type="button" class="act danger del">Delete all but KEEP</button></div><div class="duprow"></div>`;
+  box.querySelector('b').textContent=g.identical?'Exact duplicates':'Look-alikes';
   box.querySelector('.duphead span').textContent=g.identical?'':'check before deleting';
   box.querySelector('.no').onclick=()=>dupIgnore(g.id,box);
   box.querySelector('.del').onclick=()=>dupClear('all',g.id);
@@ -2378,7 +2387,7 @@ async function dupClear(which,id){
   if(!j.ok){if(typeof toast==='function')toast('⚠ '+(j.error||'failed'));return;}
   if(!j.count){if(typeof toast==='function')toast('Nothing to delete: saved clips are always kept');return;}
   bulkConfirmBox(j,which==='identical'?'Byte-for-byte copies. One of each is kept.'
-    :'Includes look-alikes, matched on pictures only: a copy with different sound, or an edit that differs between the moments checked, would pass. One of each is kept.','spare copies');
+    :'Includes look-alikes, matched on pictures only: a copy with different sound, or an edit that differs between the moments checked, would pass. One of each is kept.',which==='identical'?'exact duplicates':'videos not marked KEEP');
 }
 function bulkShow(s){
   const bar=document.getElementById('bulkBar');
@@ -2422,10 +2431,10 @@ async function triStatus(){
       le.textContent=s;
     }
   }catch(e){}
-  if(Date.now()-_tag.sumAt>3500){_tag.sumAt=Date.now();triRefreshSummary();}
+  if(Date.now()-_tag.sumAt>(tagging?1800:3500)){_tag.sumAt=Date.now();triRefreshSummary();}
   // one poll chain only: a label tap calls this too, and used to start another each time
   clearTimeout(_tri.statusTimer);
-  _tri.statusTimer=setTimeout(triStatus, tagging?2000:4000);
+  _tri.statusTimer=setTimeout(triStatus, tagging?1000:2000);
 }
 // restore last face
 (function(){let f='dl';try{f=localStorage.getItem('ud_face')||'dl';}catch(e){}if(f==='lib')setFace('lib');})();

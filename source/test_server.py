@@ -796,6 +796,227 @@ def test_an_unreadable_feet_list_blocks_deleting_by_feet(bulk, srv):
         srv.FEET_F.unlink(missing_ok=True)
 
 
+def test_a_big_list_of_duplicate_sets_still_loads_quickly(bulk, srv, monkeypatch):
+    import time
+    files = {f"many/{n}.mp4": ((100, n), 0) for n in range(10000)}
+    rels = list(files)
+    groups = [{"id": str(n), "keep": rels[n], "members": rels[n:n + 2], "identical": [],
+               "identical_keep": None, "saved": set(), "marks": {}, "files": files}
+              for n in range(0, len(rels), 2)]
+    monkeypatch.setattr(srv, "_dup_groups", lambda: groups)
+    began = time.perf_counter()
+    j = bulk.client.get("/api/duplicates?limit=1", headers=bulk.own).get_json()
+    assert time.perf_counter() - began < 2
+    assert j["total_groups"] == 5000
+    assert j["spare"]["all"] == {"count": 5000, "bytes": 500000}
+
+
+# ── the Telegram push waits for the checks ──
+@pytest.fixture
+def pusher(srv, tmp_path, monkeypatch):
+    import queue
+    monkeypatch.setattr(srv, "TG_ENABLED", True)
+    monkeypatch.setattr(srv, "TG_HOLD_F", tmp_path / "telegram_hold.json", raising=False)
+    monkeypatch.setattr(srv, "_tg_hold", {}, raising=False)
+    monkeypatch.setattr(srv, "_tg_queue", queue.Queue())
+    asked = []
+    verdicts = {}
+
+    def run_gate(files):
+        asked.append(list(files))
+        return {f: verdicts.get(f, {"verdict": "clear"}) for f in files}
+
+    monkeypatch.setattr(srv, "_run_gate", run_gate, raising=False)
+
+    def video(name):
+        p = tmp_path / name
+        p.write_bytes(b"x" * 10)
+        return p
+
+    def queued():
+        out = []
+        while not srv._tg_queue.empty():
+            out.append(srv._tg_queue.get_nowait()[0])
+        return out
+
+    yield types.SimpleNamespace(video=video, asked=asked, verdicts=verdicts, queued=queued)
+
+
+def test_a_finished_download_is_held_not_sent(pusher, srv):
+    v = pusher.video("a.mp4")
+    srv._tg_enqueue(v, "cap")
+    assert pusher.queued() == [] and str(v) in srv._tg_hold
+    assert srv._tg_state["held"] == 1
+
+
+def test_a_cleared_video_is_sent_and_no_longer_held(pusher, srv):
+    v = pusher.video("a.mp4")
+    srv._tg_enqueue(v, "cap")
+    srv._gate_once()
+    assert pusher.queued() == [str(v)] and srv._tg_hold == {}
+
+
+def test_a_duplicate_stays_on_the_pc_and_is_not_asked_about_again(pusher, srv):
+    v = pusher.video("a.mp4")
+    pusher.verdicts[str(v)] = {"verdict": "duplicate", "of": "maker/other.mp4"}
+    srv._tg_enqueue(v, "cap")
+    srv._gate_once()
+    assert pusher.queued() == [] and v.exists()
+    assert srv._tg_hold[str(v)]["state"] == "duplicate"
+    assert srv._tg_state["duplicates"] == 1 and srv._tg_state["held"] == 0
+    srv._gate_once()
+    assert len(pusher.asked) == 1
+
+
+def test_a_video_that_could_not_be_checked_is_retried_a_few_times_then_left(pusher, srv):
+    v = pusher.video("a.mp4")
+    pusher.verdicts[str(v)] = {"verdict": "unchecked"}
+    srv._tg_enqueue(v, "cap")
+    for _ in range(6):
+        srv._gate_once()
+    assert pusher.queued() == [] and len(pusher.asked) == 3
+    assert srv._tg_hold[str(v)]["state"] == "unchecked"
+
+
+def test_a_video_that_has_gone_is_forgotten(pusher, srv):
+    v = pusher.video("a.mp4")
+    srv._tg_enqueue(v, "cap")
+    v.unlink()
+    pusher.verdicts[str(v)] = {"verdict": "gone"}
+    srv._gate_once()
+    assert srv._tg_hold == {} and pusher.queued() == []
+
+
+def test_a_gate_that_fails_sends_nothing(pusher, srv, monkeypatch):
+    v = pusher.video("a.mp4")
+    srv._tg_enqueue(v, "cap")
+    def broken(files):
+        raise RuntimeError("no ml tools")
+    monkeypatch.setattr(srv, "_run_gate", broken)
+    srv._gate_once()
+    assert pusher.queued() == [] and srv._tg_hold[str(v)]["state"] == "waiting"
+
+
+def _found(pusher, srv, name, present, sure=False, mine=None):
+    v = pusher.video(name)
+    pusher.verdicts[str(v)] = {"verdict": "clear", "dick": {"present": present, "sure": sure, "mine": mine}}
+    srv._tg_enqueue(v, "cap")
+    return v
+
+
+@pytest.fixture
+def binned(srv, monkeypatch):
+    gone = []
+
+    def recycle_many(paths):
+        gone.extend(p.name for p in paths)
+        for p in paths:
+            p.unlink(missing_ok=True)
+        return True
+
+    monkeypatch.setattr(srv, "_recycle_many", recycle_many)
+    monkeypatch.setattr(srv, "_bin_room", lambda where: 10**12)
+    return gone
+
+
+def test_a_video_the_tagger_is_sure_has_a_dick_is_deleted_not_sent(pusher, srv, binned):
+    v = _found(pusher, srv, "a.mp4", present=True, sure=True)
+    srv._gate_once()
+    assert pusher.queued() == [] and not v.exists() and srv._tg_hold == {}
+    assert srv._tg_state["auto_deleted"] == 1
+
+
+def test_a_video_the_tagger_is_unsure_about_waits_for_my_check(pusher, srv, binned):
+    v = _found(pusher, srv, "a.mp4", present=True, sure=False)
+    srv._gate_once()
+    assert pusher.queued() == [] and v.exists()
+    assert srv._tg_hold[str(v)]["state"] == "verify" and srv._tg_state["verify"] == 1
+    srv._gate_once()
+    assert len(pusher.asked) == 1                    # not asked about again until I answer
+
+
+def test_a_video_with_no_dick_is_sent(pusher, srv, binned):
+    v = _found(pusher, srv, "a.mp4", present=False)
+    srv._gate_once()
+    assert pusher.queued() == [str(v)] and v.exists()
+
+
+def test_after_my_check_real_is_deleted_and_the_rest_are_sent(pusher, srv, binned):
+    real = _found(pusher, srv, "real.mp4", present=True)
+    toy = _found(pusher, srv, "toy.mp4", present=True)
+    none = _found(pusher, srv, "none.mp4", present=True)
+    srv._gate_once()
+    assert all(srv._tg_hold[str(p)]["state"] == "verify" for p in (real, toy, none))
+    for p, mark in ((real, "real"), (toy, "dildo"), (none, "none")):
+        pusher.verdicts[str(p)] = {"verdict": "clear", "dick": {"present": mark == "real", "sure": True, "mine": mark}}
+        srv._hold_recheck(str(p))
+    srv._gate_once()
+    assert sorted(pusher.queued()) == sorted([str(toy), str(none)])
+    assert not real.exists() and toy.exists() and none.exists()
+
+
+def test_a_delete_that_fails_keeps_the_video(pusher, srv, monkeypatch):
+    v = _found(pusher, srv, "a.mp4", present=True, sure=True)
+    monkeypatch.setattr(srv, "_recycle_many", lambda paths: False)
+    monkeypatch.setattr(srv, "_bin_room", lambda where: 10**12)
+    srv._gate_once()
+    assert v.exists() and pusher.queued() == [] and srv._tg_hold[str(v)]["state"] == "unchecked"
+
+
+def test_a_delete_too_big_for_the_bin_is_not_attempted(pusher, srv, monkeypatch):
+    v = _found(pusher, srv, "a.mp4", present=True, sure=True)
+    monkeypatch.setattr(srv, "_recycle_many", lambda paths: pytest.fail("must not delete"))
+    monkeypatch.setattr(srv, "_bin_room", lambda where: 1)
+    srv._gate_once()
+    assert v.exists() and srv._tg_hold[str(v)]["state"] == "unchecked"
+
+
+def test_marking_a_clip_in_the_app_puts_it_back_in_the_tunnel(pusher, srv, monkeypatch):
+    import pathlib
+    v = srv.VIDEOS_ROOT / "gate" / "a.mp4"
+    v.parent.mkdir(parents=True, exist_ok=True)
+    v.write_bytes(b"x" * 10)
+    try:
+        srv._tg_hold[str(v)] = {"caption": "c", "since": 1, "state": "verify", "tries": 0}
+        monkeypatch.setattr(srv, "_spawn_learner", lambda force_train=False: True)
+        monkeypatch.setattr(srv, "USER_LABELS_F", srv.ML_DIR_APP / "user_labels_gate_test.jsonl")
+        c = srv.app.test_client()
+        r = c.post("/api/triage/label", json={"rel": "gate/a.mp4", "label": "none"},
+                   headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"}).get_json()
+        assert r["ok"] and srv._tg_hold[str(v)]["state"] == "waiting"
+    finally:
+        v.unlink(missing_ok=True)
+        pathlib.Path(str(v) + ".tags.json").unlink(missing_ok=True)
+        srv.USER_LABELS_F.unlink(missing_ok=True)
+
+
+def test_the_library_can_show_only_what_is_waiting_for_my_check(pusher, srv):
+    import json
+    v = srv.VIDEOS_ROOT / "gate" / "wait.mp4"
+    other = srv.VIDEOS_ROOT / "gate" / "other.mp4"
+    v.parent.mkdir(parents=True, exist_ok=True)
+    for p in (v, other):
+        p.write_bytes(b"x" * 10)
+    try:
+        srv._tg_hold[str(v)] = {"caption": "c", "since": 1, "state": "verify", "tries": 0}
+        srv._tg_hold[str(other)] = {"caption": "c", "since": 1, "state": "duplicate", "tries": 0}
+        srv._rebuild_lib()
+        j = srv.app.test_client().get("/api/library2?reviewed=verify&limit=300").get_json()
+        assert [r["rel"] for r in j["items"]] == ["gate/wait.mp4"]
+    finally:
+        v.unlink(missing_ok=True)
+        other.unlink(missing_ok=True)
+        srv._rebuild_lib()
+
+
+def test_held_videos_survive_a_restart(pusher, srv):
+    v = pusher.video("a.mp4")
+    srv._tg_enqueue(v, "cap")
+    srv._tg_hold.clear()
+    srv._hold_load()
+    assert str(v) in srv._tg_hold
+
+
 def test_a_feet_scan_can_be_started_from_the_app(tagging):
     assert tagging.tag_now(feet=True)["ok"] is True
     assert "--feet" in tagging.started[0][0] and "--recheck" not in tagging.started[0][0]
@@ -860,6 +1081,21 @@ def test_clearing_identical_copies_leaves_the_look_alikes(dupes):
     f = dupes.files
     assert [k for k in f if not f[k].exists()] == ["twin"] or [k for k in f if not f[k].exists()] == ["big"]
     assert f["small"].exists() and f["other"].exists() and f["again"].exists()
+
+
+def test_the_copy_marked_keep_is_never_the_one_deleted(dupes, srv):
+    import json, os
+    big, twin = dupes.files["big"], dupes.files["twin"]
+    st = big.stat()
+    os.utime(twin, ns=(st.st_atime_ns, st.st_mtime_ns))     # a copy that kept the same date: a tie
+    results = srv.ML_DIR_APP / "duplicates.json"
+    data = json.loads(results.read_text(encoding="utf-8"))
+    data["stamps"][dupes.rel("twin")] = [900, int(st.st_mtime)]
+    data["groups"][0]["identical"] = [dupes.rel("twin"), dupes.rel("big")]
+    results.write_text(json.dumps(data), encoding="utf-8")
+    keep = _keepers(dupes.view())[0]
+    assert dupes.clear(which="identical")["count"] == 1
+    assert (big.parent / keep).exists()
 
 
 def test_clearing_everything_leaves_one_of_each(dupes, srv):

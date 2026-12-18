@@ -14,6 +14,10 @@ cookies.txt
 telegram.session
 telegram*.session*
 telegram_login.py
+telegram_hold.json
+ml/pushed_fingerprints.json
+ml/push_gate_in.json
+ml/push_gate_out.json
 *.log
 *.log.*
 

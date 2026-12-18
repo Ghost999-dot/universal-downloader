@@ -1310,20 +1310,161 @@ def _worker():
 # confirmed success, removes the local file so the drive doesn't fill up.
 _tg_queue: queue.Queue = queue.Queue()
 _tg_state = {"configured": TG_ENABLED, "ready": False, "sent": 0, "failed": 0,
-             "pending": 0, "chat": "", "error": "", "last": ""}
+             "pending": 0, "chat": "", "error": "", "last": "",
+             "held": 0, "duplicates": 0, "unchecked": 0, "verify": 0, "auto_deleted": 0}
 TG_SESSION = BASE / "telegram"          # -> telegram.session (SQLite, shared with the login script)
 _TG_PLACEHOLDERS = ("already downloaded", "skipped")
 
+# A finished download is NOT sent straight away. It waits here until the gate (ml/push_gate.py)
+# has tagged it and found it is not a copy of anything in the library or already sent; only
+# then does it join the upload queue. The upload deletes it, so this is the last step.
+TG_HOLD_F = BASE / "telegram_hold.json"
+_tg_hold = {}               # path -> {"caption", "since", "state": waiting|duplicate|unchecked, "of", "tries"}
+_tg_hold_lock = threading.Lock()
+_GATE_TRIES = 3             # checks that couldn't finish before a video is left alone
+_GATE_BATCH = 100
+
+def _hold_count():
+    held = [h["state"] for h in _tg_hold.values()]
+    _tg_state.update(held=held.count("waiting"), duplicates=held.count("duplicate"),
+                     unchecked=held.count("unchecked"), verify=held.count("verify"))
+
+def _hold_save():
+    try:
+        _atomic_json(TG_HOLD_F, _tg_hold)
+    except Exception as e:
+        _log(f"telegram hold: {e}")
+
+def _hold_load():
+    try:
+        data = json.loads(TG_HOLD_F.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    with _tg_hold_lock:
+        _tg_hold.update({k: v for k, v in data.items() if isinstance(v, dict)})
+        _hold_count()
+
 def _tg_enqueue(path, caption=""):
-    """Queue a finished file for upload (no-op unless Telegram is enabled)."""
+    """Hold a finished file until it is cleared for upload (no-op unless Telegram is enabled)."""
     if not TG_ENABLED or not path:
         return
     p = Path(path)
     name = p.name.lower()
     if any(ph in name for ph in _TG_PLACEHOLDERS):     # 'skipped'/'already downloaded' aren't real files
         return
-    _tg_queue.put((str(p), caption or p.stem))
-    _tg_state["pending"] = _tg_queue.qsize()
+    with _tg_hold_lock:
+        _tg_hold[str(p)] = {"caption": caption or p.stem, "since": int(time.time()),
+                            "state": "waiting", "tries": 0}
+        _hold_count()
+        _hold_save()
+
+def _hold_recheck(path) -> bool:
+    """A clip waiting for my check was just marked: let it through the gate again."""
+    want = os.path.normcase(os.path.abspath(str(path)))
+    with _tg_hold_lock:
+        for key, held in _tg_hold.items():
+            if os.path.normcase(os.path.abspath(key)) == want and held["state"] == "verify":
+                held.update(state="waiting", tries=0)
+                _hold_count()
+                _hold_save()
+                return True
+    return False
+
+def _verify_rels() -> set:
+    """Library paths of the clips waiting for my check."""
+    out = set()
+    with _tg_hold_lock:
+        keys = [k for k, h in _tg_hold.items() if h["state"] == "verify"]
+    for key in keys:
+        try:
+            out.add(Path(key).resolve().relative_to(VIDEOS_ROOT.resolve()).as_posix())
+        except (ValueError, OSError):
+            pass
+    return out
+
+def _gate_delete(path: str) -> bool:
+    """Send a clip and its tag file to the Recycle Bin, unless the Bin couldn't hold it."""
+    p = Path(path)
+    files = [f for f in (p, Path(path + ".tags.json")) if f.is_file()]
+    try:
+        if _too_big_for_bin(sum(f.stat().st_size for f in files), p.parent):
+            return False
+        if not _recycle_many(files) or p.exists():
+            return False
+        try:
+            rel = p.resolve().relative_to(VIDEOS_ROOT.resolve()).as_posix()
+        except (ValueError, OSError):
+            rel = path
+        _log_delete([rel], "recycle", "gate")
+        _drop_from_index([rel])
+        return True
+    except OSError:
+        return False
+
+def _run_gate(files):
+    """{path: verdict} from ml/push_gate.py. Raises if it can't run: nothing is then sent."""
+    if not ML_PY.exists():
+        raise RuntimeError("ML tools missing (ml/.venv), so nothing can be checked")
+    src, out = ML_DIR_APP / "push_gate_in.json", ML_DIR_APP / "push_gate_out.json"
+    out.unlink(missing_ok=True)
+    _atomic_json(src, list(files))
+    subprocess.run([str(ML_PY), str(ML_DIR_APP / "push_gate.py"), "--in", str(src), "--out", str(out)],
+                   cwd=str(ML_DIR_APP), creationflags=_BG_FLAGS, timeout=3600,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    return json.loads(out.read_text(encoding="utf-8"))
+
+def _gate_once() -> int:
+    """Check one batch of waiting videos; send the cleared ones. Returns how many were checked."""
+    with _tg_hold_lock:
+        batch = [k for k, h in _tg_hold.items() if h["state"] == "waiting"][:_GATE_BATCH]
+    if not batch:
+        return 0
+    try:
+        verdicts = _run_gate(batch)
+    except Exception as e:
+        _tg_state["error"] = f"checking before sending: {str(e)[:150]}"; _log(f"telegram gate: {e}")
+        return 0
+    with _tg_hold_lock:
+        for path in batch:
+            held = _tg_hold.get(path)
+            if not held:
+                continue
+            answer = verdicts.get(path) or {}
+            v, d = answer.get("verdict"), answer.get("dick") or {}
+            if v == "clear" and (d.get("mine") == "real" or (d.get("present") and d.get("sure"))):
+                # a dick the checker is sure of, or that I confirmed: deleted, never sent
+                if _gate_delete(path):
+                    _tg_hold.pop(path)
+                    _tg_state["auto_deleted"] += 1
+                else:
+                    held["state"] = "unchecked"
+            elif v == "clear" and d.get("present") and not d.get("mine"):
+                held["state"] = "verify"            # not sure: waits for my answer
+            elif v == "clear":
+                _tg_hold.pop(path)
+                _tg_queue.put((path, held["caption"]))
+            elif v == "gone":
+                _tg_hold.pop(path)
+            elif v == "duplicate":
+                held.update(state="duplicate", of=str(verdicts[path].get("of") or ""))
+            else:                                       # "unchecked", or no answer at all
+                held["tries"] += 1
+                if held["tries"] >= _GATE_TRIES:
+                    held["state"] = "unchecked"
+        _tg_state["pending"] = _tg_queue.qsize()
+        _hold_count()
+        _hold_save()
+    return len(batch)
+
+def _push_gate_loop():
+    while True:
+        try:
+            if not _gate_once():
+                time.sleep(20)
+        except Exception as e:
+            _log(f"telegram gate loop: {e}"); time.sleep(30)
+
+_hold_load()
 
 async def _tg_resolve_chat(client, chat):
     """Find the target chat by numeric id, @username, or exact title (case-insensitive)."""
@@ -2729,6 +2870,7 @@ def start_background():
         _spawn("engine_check", _engine_update_watch, register=False)   # PyPI: newer yt-dlp?
     if TG_ENABLED:
         _spawn("telegram", _telegram_worker, register=False)   # pushes finished files to Telegram
+        _spawn("push_gate", _push_gate_loop, register=False)   # tags + duplicate-checks them first
     _log(f"started v{VERSION} — restored {len(_jobs)} jobs")
 
 
@@ -3743,6 +3885,7 @@ def _filter_rows(items, idx, saved, args) -> list:
     tagged = args.get("tagged") or "any"    # any|yes|no
     reviewed = args.get("reviewed") or "any"  # any|no|yes  (no = hide clips I've taught)
     saved_only = (args.get("saved") or "any") == "yes"
+    verify = _verify_rels() if reviewed == "verify" else set()
     try:
         marks = _load_feet()
     except Exception:
@@ -3769,6 +3912,8 @@ def _filter_rows(items, idx, saved, args) -> list:
             if ((tag.get("dick") or {}).get("source") == "user") \
                or ((tag.get("dildo") or {}).get("source") == "user"):
                 continue
+        if reviewed == "verify" and rel not in verify:
+            continue
         if reviewed == "yes" and not (istagged and ((tag.get("dick") or {}).get("source") == "user"
                                                     or (tag.get("dildo") or {}).get("source") == "user")):
             continue
@@ -4248,6 +4393,7 @@ def api_triage_label():
     except Exception as e:
         return jsonify(ok=False, error=str(e)[:200]), 200
     _apply_user_label(rel, p, label)
+    _hold_recheck(p)                    # waiting for this answer in the Telegram tunnel
     _spawn_learner()
     your_labels, _ = _learn_stats()
     return jsonify(ok=True, label=label, your_labels=your_labels)
@@ -4695,9 +4841,12 @@ def _dup_groups() -> list:
             continue
         keep = max(members, key=best)
         same = [r for r in g.get("identical", []) if r in members]
+        # the set's own keeper where it is one of them: on a tie (copies with the same date)
+        # picking again could choose the other one and delete the file marked KEEP
+        same_keep = None if len(same) < 2 else keep if keep in same else max(same, key=best)
         groups.append({"id": gid, "keep": keep, "members": members, "saved": saved, "marks": marks,
                        "identical": same if len(same) > 1 else [],
-                       "identical_keep": max(same, key=best) if len(same) > 1 else None,
+                       "identical_keep": same_keep,
                        "files": on_disk})
     return groups
 
@@ -4720,7 +4869,9 @@ def api_duplicates():
         return jsonify(ok=False, error="Couldn't read your saved clips or marks, so nothing is shown.")
     offset = max(0, int(request.args.get("offset") or 0))
     limit = min(100, max(1, int(request.args.get("limit") or 40)))
-    sizes = {r: f[0][0] for g in groups for r, f in g["files"].items()}
+    # only each set's own videos: g["files"] is every compared file, and walking it once per
+    # set took seconds
+    sizes = {r: g["files"][r][0][0] for g in groups for r in g["members"]}
     spare = {}
     for which in ("identical", "all"):
         rels = _dup_spares(groups, which)
