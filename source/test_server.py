@@ -842,6 +842,48 @@ def pusher(srv, tmp_path, monkeypatch):
     yield types.SimpleNamespace(video=video, asked=asked, verdicts=verdicts, queued=queued)
 
 
+# ── downloads pause when the drive is nearly full, and carry on by themselves ──
+def _free(srv, monkeypatch, gb):
+    GB = 1024 ** 3
+    monkeypatch.setattr(srv.shutil, "disk_usage",
+                        lambda p: types.SimpleNamespace(total=100 * GB, used=(100 - gb) * GB, free=int(gb * GB)))
+
+
+def test_downloads_pause_when_free_space_is_under_the_floor(srv, monkeypatch):
+    monkeypatch.setattr(srv, "MIN_FREE_BYTES", 20 * 1024 ** 3, raising=False)
+    _free(srv, monkeypatch, 5)
+    assert srv._disk_low() is True
+    _free(srv, monkeypatch, 50)
+    assert srv._disk_low() is False
+
+
+def test_a_floor_of_zero_turns_the_pause_off(srv, monkeypatch):
+    monkeypatch.setattr(srv, "MIN_FREE_BYTES", 0, raising=False)
+    _free(srv, monkeypatch, 0.1)
+    assert srv._disk_low() is False
+
+
+def test_the_worker_waits_for_space_then_carries_on(srv, monkeypatch):
+    monkeypatch.setattr(srv, "MIN_FREE_BYTES", 20 * 1024 ** 3, raising=False)
+    levels = iter([1, 1, 1, 40])                        # free GB at each look
+    GB = 1024 ** 3
+    monkeypatch.setattr(srv.shutil, "disk_usage",
+                        lambda p: types.SimpleNamespace(total=100 * GB, used=0, free=int(next(levels) * GB)))
+    naps = []
+    srv._wait_for_space(nap=lambda s: naps.append(s))
+    assert len(naps) == 3                               # it slept while low, then went on
+    assert srv._low_disk["paused"] is False
+
+
+def test_the_disk_pill_reports_a_pause(srv, monkeypatch):
+    monkeypatch.setattr(srv, "MIN_FREE_BYTES", 20 * 1024 ** 3, raising=False)
+    _free(srv, monkeypatch, 5)
+    r = srv._disk_report(0)
+    assert r["paused"] is True and r["min_free"] == 20 * 1024 ** 3
+    _free(srv, monkeypatch, 50)
+    assert srv._disk_report(0)["paused"] is False
+
+
 # ── Telegram albums: up to 10 cleared videos go out as one grouped post ──
 class _FakeTG:
     """Stands in for the Telethon client: records every send, can be told to fail."""
@@ -898,6 +940,54 @@ def test_a_lone_video_is_sent_as_a_plain_file(srv, pusher, album):
     tg = _FakeTG()
     album.run(tg, [(str(v), "cap")])
     assert tg.calls[0][0] == str(v) and not v.exists()
+
+
+def test_several_albums_upload_at_the_same_time(srv, pusher, album):
+    import asyncio
+    for v in album.videos(40):
+        srv._tg_queue.put((str(v), "cap"))
+    live = {"now": 0, "most": 0}
+
+    class Slow(_FakeTG):
+        async def send_file(self, entity, file, caption=None, **kw):
+            live["now"] += 1; live["most"] = max(live["most"], live["now"])
+            await asyncio.sleep(0.05)
+            live["now"] -= 1
+            await super().send_file(entity, file, caption=caption, **kw)
+
+    tg = Slow()
+    asyncio.run(srv._tg_pump(tg, "chat", lanes=4, until_empty=True))
+    assert live["most"] == 4                       # four albums in flight together
+    assert len(tg.calls) == 4 and all(len(c[0]) == 10 for c in tg.calls)
+    assert srv._tg_state["sent"] == 40
+
+
+def test_one_lane_still_sends_everything_in_order(srv, pusher, album):
+    import asyncio
+    vids = album.videos(12)
+    for v in vids:
+        srv._tg_queue.put((str(v), "cap"))
+    tg = _FakeTG()
+    asyncio.run(srv._tg_pump(tg, "chat", lanes=1, until_empty=True))
+    assert [len(c[0]) for c in tg.calls] == [10, 2]
+
+
+def test_a_lane_that_hits_an_unexpected_error_does_not_stop_the_others(srv, pusher, album, monkeypatch):
+    import asyncio
+    for v in album.videos(20):
+        srv._tg_queue.put((str(v), "cap"))
+    real, boom = srv._tg_send_batch, {"first": True}
+
+    async def flaky(client, entity, batch):
+        if boom["first"]:
+            boom["first"] = False
+            raise RuntimeError("unexpected")
+        await real(client, entity, batch)
+
+    monkeypatch.setattr(srv, "_tg_send_batch", flaky)
+    tg = _FakeTG()
+    asyncio.run(srv._tg_pump(tg, "chat", lanes=2, until_empty=True))
+    assert srv._tg_state["sent"] == 10             # the other lane's album still went out
 
 
 def test_a_bad_video_does_not_hold_back_the_rest_of_its_album(srv, pusher, album):

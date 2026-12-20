@@ -866,7 +866,12 @@ function renderDisk(space){
   pill.style.display="";
   const need=space.needed||0, free=space.free||0, fits=space.fits!==false;
   const drive=space.drive?space.drive+" ":"";
-  if(need>0 && !fits){
+  if(space.paused){
+    pill.className="pill no";
+    pill.textContent=`💾 ${fmtBytes(free)} free · downloads paused`;
+    pill.title=`${drive}drive is under ${fmtBytes(space.min_free||0)} free, so new downloads wait. `
+              +`They carry on by themselves once space is free again (the Telegram push frees it as it uploads).`;
+  }else if(need>0 && !fits){
     const short=need-free;
     pill.className="pill no";
     pill.textContent=`💾 ${fmtBytes(free)} free · ⚠ ~${fmtBytes(short)} short`;

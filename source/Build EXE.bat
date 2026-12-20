@@ -41,6 +41,7 @@ py -3.14 -m PyInstaller --clean --noconfirm --onefile --windowed --name "Univers
     --collect-all yt_dlp ^
     --collect-all curl_cffi ^
     --collect-all telethon ^
+    --collect-all cryptg ^
     --collect-all waitress ^
     "launcher.py"
 if errorlevel 1 goto build_failed

@@ -139,6 +139,9 @@ CHECK_ENGINE_UPDATES = bool(_cfg.get("check_engine_updates", True))
 FRAG_CONC      = max(1, int(_cfg.get("concurrent_fragments", 4)))
 MAX_SIZE_BYTES = int(float(_cfg.get("max_size_gb", 0) or 0) * (1024 ** 3))   # 0 = no cap
 DEFAULT_EST_BYTES = 50_000_000      # size guess for a not-yet-probed job (matches the prioritizer)
+# New downloads wait while the download drive has less than this free, and carry on by
+# themselves once something (e.g. the Telegram push deleting what it sent) frees space.
+MIN_FREE_BYTES = int(float(_cfg.get("min_free_gb", 20) or 0) * (1024 ** 3))   # 0 = never pause
 
 # ── Telegram push config ──
 TG_ENABLED      = bool(_cfg.get("telegram_enabled", False))
@@ -146,6 +149,7 @@ TG_API_ID       = str(_cfg.get("telegram_api_id", "") or "").strip()
 TG_API_HASH     = str(_cfg.get("telegram_api_hash", "") or "").strip()
 TG_CHAT         = str(_cfg.get("telegram_chat", "") or "").strip()
 TG_DELETE_AFTER = bool(_cfg.get("telegram_delete_after", True))
+TG_PARALLEL     = min(8, max(1, int(_cfg.get("telegram_parallel", 4) or 4)))   # albums uploading at once
 
 # ── Mega config ──
 MEGA_AUTO_RESUME  = bool(_cfg.get("mega_auto_resume", True))
@@ -1273,6 +1277,30 @@ def _prioritizer():
         _pq.put((tier, weight, seq, jid))
         _stage.task_done()
 
+_low_disk = {"paused": False}
+
+def _disk_low() -> bool:
+    """True while the download drive has less free space than the floor (MIN_FREE_BYTES)."""
+    if MIN_FREE_BYTES <= 0:
+        return False
+    try:
+        target = DL_ROOT if DL_ROOT.exists() else BASE
+        return shutil.disk_usage(str(target)).free < MIN_FREE_BYTES
+    except Exception:
+        return False                     # can't tell: don't stall every download on a read error
+
+def _wait_for_space(nap=time.sleep):
+    """Block (without starting anything new) until the drive is above the floor again."""
+    first = True
+    while _disk_low():
+        if first:
+            _log(f"downloads paused: less than {MIN_FREE_BYTES / 1024 ** 3:.0f} GB free"); first = False
+        _low_disk["paused"] = True
+        nap(10)
+    if _low_disk["paused"]:
+        _log("downloads resumed: space is free again")
+    _low_disk["paused"] = False
+
 def _worker():
     while True:
         # warmup gate: wait for the size-sorted buffer so the smallest go first
@@ -1283,12 +1311,14 @@ def _worker():
                 break
             time.sleep(0.3)
         _run.wait()                       # block here while paused (before touching the queue)
+        _wait_for_space()                 # ...and while the drive is nearly full
         _tier, _weight, _seq, jid = _pq.get()
         # Re-check AFTER dequeuing: a worker can sit blocked inside _pq.get() when the queue
         # is huge (the prioritizer feeds it gradually). If the user paused during that wait,
         # gate here so the just-pulled job isn't downloaded until we resume. Without this,
         # pause "leaks" — workers keep starting new downloads while supposedly paused.
         _run.wait()
+        _wait_for_space()                 # a job pulled while the drive filled up waits too
         try:
             _download(jid)
         except Exception as exc:
@@ -1603,6 +1633,28 @@ async def _tg_send_batch(client, entity, batch):
     finally:
         _hold_release(finished)
 
+async def _tg_pump(client, entity, lanes=1, until_empty=False):
+    """Drain _tg_queue with `lanes` albums uploading at the same time. Telethon sends one part at
+    a time per upload, so a single album tops out far below the line speed; several at once don't.
+    `until_empty` stops each lane when the queue runs dry (for tests); otherwise it runs forever."""
+    import asyncio
+    loop = asyncio.get_running_loop()
+
+    async def lane():
+        while True:
+            try:
+                first = await loop.run_in_executor(None, _tg_queue.get_nowait if until_empty else _tg_queue.get)
+            except queue.Empty:
+                return
+            batch = await loop.run_in_executor(None, _tg_take_batch, first)
+            try:
+                await _tg_send_batch(client, entity, batch)
+            except Exception as e:           # never let one bad album stop this lane for good
+                _tg_state["failed"] += len(batch); _tg_state["error"] = str(e)[:200]
+                _log(f"telegram album error: {e}")
+
+    await asyncio.gather(*[lane() for _ in range(max(1, int(lanes)))])
+
 def _telegram_worker():
     """Background uploader: connects once, then drains _tg_queue forever."""
     try:
@@ -1632,10 +1684,7 @@ def _telegram_worker():
                          chat=(getattr(entity, "title", None) or getattr(entity, "username", None) or TG_CHAT))
         _log(f"telegram: ready -> sending to {_tg_state['chat']!r}")
 
-        while True:
-            first = await loop.run_in_executor(None, _tg_queue.get)   # block off the event loop
-            batch = await loop.run_in_executor(None, _tg_take_batch, first)
-            await _tg_send_batch(client, entity, batch)
+        await _tg_pump(client, entity, TG_PARALLEL)
 
     try:
         loop.run_until_complete(_run())
@@ -3045,7 +3094,8 @@ def _disk_report(need):
         return None
     drive = (os.path.splitdrive(str(target))[0] or "").upper()  # e.g. "D:"
     return dict(free=du.free, total=du.total, used=du.used,
-                needed=need, fits=(need <= du.free), drive=drive)
+                needed=need, fits=(need <= du.free), drive=drive,
+                min_free=MIN_FREE_BYTES, paused=(MIN_FREE_BYTES > 0 and du.free < MIN_FREE_BYTES))
 
 @app.route("/api/jobs")
 def api_jobs():
