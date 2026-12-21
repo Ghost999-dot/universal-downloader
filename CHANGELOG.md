@@ -20,11 +20,17 @@ Dates are `YYYY-MM-DD`.
 - Cleared videos stay on the saved list until they are uploaded, so a restart no longer loses
   the ones waiting in the queue.
 - **Send the first N library videos** through the same checks (`/api/telegram/send_library`).
-- **Several albums upload at once** (`telegram_parallel`, default 4, max 8).
+- **Several albums upload at once** (`telegram_parallel`, default 4, max 8). On a fast line 8
+  uploaded roughly 50% faster than 4 (≈10-12 → ≈16 Mbit/s), but each album then takes longer to
+  finish because more are in flight at once.
 - **Uploads are about 14x faster** (≈0.9 → ≈12.6 Mbit/s): `cryptg` is now a requirement and is
   bundled into the exe. Without it Telethon encrypts in pure Python and one CPU core is the limit.
 - **Downloads pause when the drive is nearly full** (`min_free_gb`, default 20; 0 turns it off)
   and carry on by themselves once space is free. The disk pill shows "downloads paused".
+
+### Erome pages
+- **Pages are fetched gzip-compressed**: an Explore page is 34 KB instead of 172 KB, so profile
+  scans move less data and answer about twice as fast.
 
 ### Faster updates
 - The screen refreshes about twice as often: downloads every half second while active,

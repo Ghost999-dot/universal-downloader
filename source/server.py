@@ -13,7 +13,7 @@ Run:  python server.py     then open  http://127.0.0.1:9898
 Deps: pip install flask yt-dlp
 """
 
-import atexit, concurrent.futures, datetime, hashlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse, uuid
+import atexit, concurrent.futures, datetime, gzip, hashlib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, urllib.parse, uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List
@@ -93,6 +93,7 @@ _DEFAULT_CFG = {
     # reliable catch for accounts whose content carries no label (use the 🚫 button in the UI)
     "block_posters": [],
     "use_aria2": True,          # use bundled aria2c (multi-connection) when present = faster
+    "telegram_parallel": 4,     # albums uploaded to Telegram at once (1-8)
     "verify_after_download": True,  # when the queue empties, scan finished files for corruption
     "verify_min_kb": 30,        # files smaller than this are treated as failed/junk
     "verify_deep": False,       # True = full decode (thorough, slow); False = container check (fast)
@@ -676,9 +677,13 @@ def _http_get(url: str, tries: int = 3) -> str:
     last = None
     for i in range(max(1, tries)):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": _UA})
+            # ask for gzip: erome's listing pages shrink ~5x (172 KB -> 34 KB) and answer faster
+            req = urllib.request.Request(url, headers={"User-Agent": _UA, "Accept-Encoding": "gzip"})
             with urllib.request.urlopen(req, timeout=25) as r:
-                return r.read().decode("utf-8", "replace")
+                raw = r.read()
+                if (r.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                return raw.decode("utf-8", "replace")
         except Exception as e:
             last = e
             if i == tries - 1:

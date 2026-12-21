@@ -1448,3 +1448,54 @@ def test_marks_that_cannot_be_read_stop_the_view(dupes, srv):
         assert dupes.post("preview", which="all")["ok"] is False
     finally:
         srv.USER_LABELS_F.rmdir()
+
+
+# ── gzip page fetches (erome's listing pages shrink ~5x when asked for gzip) ──────────
+import gzip, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class _Pages:
+    """A tiny stand-in for an erome listing page that answers gzip when asked for it."""
+    def __init__(self):
+        self.page = ("<html>" + "album " * 4000 + "</html>").encode()
+        self.seen_accept_encoding = []
+        site = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *a): pass
+            def do_GET(self):
+                site.seen_accept_encoding.append(self.headers.get("Accept-Encoding", ""))
+                raw = site.page
+                self.send_response(200)
+                if "gzip" in self.headers.get("Accept-Encoding", ""):
+                    raw = gzip.compress(raw); self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(raw))); self.end_headers()
+                self.wfile.write(raw)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self): self.httpd.shutdown(); self.httpd.server_close()
+
+
+@pytest.fixture()
+def pages():
+    p = _Pages()
+    yield p
+    p.close()
+
+
+def test_pages_are_asked_for_gzip_and_come_back_readable(srv, pages):
+    html = srv._http_get(pages.base + "/page")
+    assert html == pages.page.decode()                        # decompressed, byte for byte
+    assert "gzip" in pages.seen_accept_encoding[0]            # and we really did ask for it
+
+
+def test_a_plain_page_still_reads_when_the_server_ignores_gzip(srv, pages, monkeypatch):
+    orig = srv.urllib.request.Request
+    monkeypatch.setattr(srv.urllib.request, "Request",
+                        lambda url, headers=None, **k: orig(url, headers={x: y for x, y in (headers or {}).items()
+                                                                          if x.lower() != "accept-encoding"}, **k))
+    assert srv._http_get(pages.base + "/page") == pages.page.decode()
