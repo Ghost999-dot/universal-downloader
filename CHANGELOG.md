@@ -20,7 +20,11 @@ Dates are `YYYY-MM-DD`.
 - Cleared videos stay on the saved list until they are uploaded, so a restart no longer loses
   the ones waiting in the queue.
 - **Send the first N library videos** through the same checks (`/api/telegram/send_library`).
-- **Several albums upload at once** (`telegram_parallel`, default 4, max 8). On a fast line 8
+- **Held section** in the library (the Telegram pill and a "Held" button next to Duplicates) lists
+  every video kept back (copies, couldn't be checked, waiting for a re-check) with a preview,
+  size and the reason. Each one can be **sent anyway**, **checked again** or **left here**, one
+  at a time or a whole group at once (`/api/telegram/held`, `/api/telegram/held/act`).
+- **Several albums upload at once** (`telegram_parallel`, default 4, max 16). On a fast line 8
   uploaded roughly 50% faster than 4 (≈10-12 → ≈16 Mbit/s), but each album then takes longer to
   finish because more are in flight at once.
 - **Uploads are about 14x faster** (≈0.9 → ≈12.6 Mbit/s): `cryptg` is now a requirement and is

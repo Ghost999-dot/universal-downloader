@@ -420,6 +420,15 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
  #libFace .duptile.keep .shot{border-color:#5fd08a}
  .duptile img{width:100%;height:100%;object-fit:cover}
  .duptile .lvbadges{position:absolute;left:5px;top:5px;display:flex;gap:4px;flex-wrap:wrap;z-index:1}
+ #heldView{margin:10px 18px 24px;overflow:auto;min-height:0;flex:1}
+ #heldView[hidden]{display:none}
+ #libFace.dups #dupView{display:none}
+ .heldgrid{display:flex;flex-wrap:wrap;gap:10px}
+ .heldgrid .duptile{flex:0 0 190px}
+ .heldgrid .heldbtns{display:flex;gap:4px;margin-top:5px}
+ #libFace .heldgrid .heldbtns button,#libFace .dupgroup button.heldmore{background:#29233b;color:var(--text);border:1px solid #403755;border-radius:8px;
+   padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;font-family:inherit}
+ #libFace .heldgrid .heldbtns button.go,#libFace .dupgroup button.act.go{background:var(--accent);color:var(--on-accent);border-color:transparent}
  #dupPlay{background:#0b0913;border:1px solid var(--border-hi);border-radius:14px;padding:10px;width:min(900px,92vw);margin:auto}
  #dupPlay::backdrop{background:rgba(0,0,0,.75)}
  #dupPlay video{width:100%;max-height:70vh;background:#000;border-radius:8px}
@@ -551,6 +560,7 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     </select>
     <button class="btn go" id="triTagBtn" onclick="triStartTag()">⚙ Tag now</button>
     <button class="btn" id="dupBtn" aria-pressed="false" onclick="dupToggle()" title="Videos that are the same clip">Duplicates</button>
+    <button class="btn" id="heldBtn" aria-pressed="false" onclick="heldToggle()" title="Videos the Telegram push is holding back: copies, ones it couldn't check, and ones waiting for your answer">Held</button>
     <button class="btn" id="triFeetBtn" onclick="triStartTag(false,true)" title="Look for bare feet in videos checked before that was recorded. Takes many hours.">Scan for feet</button>
     <button class="btn" id="triRecheckBtn" onclick="triRecheck()" title="Run the newest checker over older answers it may change. Your own marks are left alone.">↻ Re-check</button>
     <button class="btn" id="triLearnBtn" onclick="triLearnNow()" title="Turn your real/dildo/none picks into training data and retrain the checker now">🧠 Train from my picks</button>
@@ -593,6 +603,11 @@ a.pill:hover { color:var(--accent-ink); border-color:var(--accent); background:v
     <p style="margin:0 0 10px;font-size:12px;color:var(--dim)">The one marked <b>KEEP</b> is never deleted, and neither are saved clips. <b>Exact duplicates</b> are the very same file twice. <b>Look-alikes</b> have the same picture but were saved differently, such as at another size or quality.</p>
     <div id="dupList"></div>
     <button type="button" id="dupMore" hidden onclick="dupLoad(true)">Show more</button>
+  </div>
+  <div id="heldView" hidden>
+    <div class="duptop"><span id="heldStatus" role="status"></span></div>
+    <p style="margin:0 0 10px;font-size:12px;color:var(--dim)">These are kept on this PC and are <b>not</b> being sent to Telegram. <b>Send anyway</b> uploads them like the rest, and the local copy is deleted once Telegram has it. <b>Check again</b> puts them back through the checker. <b>Leave here</b> takes them off this list for good and never sends them.</p>
+    <div id="heldList"></div>
   </div>
   <div id="tagPanel" hidden>
     <div class="taghead">
@@ -839,6 +854,10 @@ function renderTelegram(t){
   const pill=document.getElementById("pillTelegram"); if(!pill) return;
   if(!t || !t.enabled){ pill.style.display="none"; return; }
   pill.style.display="";
+  heldLabel(t);
+  const _hn=(t.duplicates||0)+(t.unchecked||0)+(t.verify||0);
+  pill.style.cursor=_hn?"pointer":"";
+  pill.onclick=_hn?heldOpen:null;
   const sent=t.sent||0, pend=t.pending||0, fail=t.failed||0, held=t.held||0, dup=t.duplicates||0, unc=t.unchecked||0, ver=t.verify||0, del_=t.auto_deleted||0;
   if(t.ready){
     pill.className="pill ok";
@@ -2312,6 +2331,7 @@ async function triBulkGo(){
 // ── Duplicates ──
 const _dup={open:false,shown:0,timer:null};
 function dupToggle(){
+  if(!_dup.open&&_held.open)heldToggle();
   _dup.open=!_dup.open;
   if(_dup.open&&document.body.classList.contains('pv-open'))triClose();
   document.getElementById('libFace').classList.toggle('dups',_dup.open);
@@ -2373,6 +2393,107 @@ function dupWatch(rel){
   document.getElementById('dupPlay').showModal();
 }
 function dupStop(){const v=document.getElementById('dupVid');v.pause();v.removeAttribute('src');v.load();}
+// ── Held by the Telegram push ──
+const _held={open:false,shown:{},timer:null};
+const _HELD_WHY={
+  duplicate:['Copies','The same as a video already in your library or already sent.'],
+  unchecked:['Couldn’t be checked','The checker couldn’t read or tag these.'],
+  verify:['Waiting for your check','The checker thinks these show a dick but isn’t sure.']};
+function heldToggle(){
+  _held.open=!_held.open;
+  if(_held.open&&_dup.open)dupToggle();
+  if(_held.open&&document.body.classList.contains('pv-open'))triClose();
+  document.getElementById('libFace').classList.toggle('dups',_held.open);
+  document.getElementById('heldView').hidden=!_held.open;
+  document.getElementById('dupView').hidden=true;
+  heldLabel();
+  if(_held.open)heldLoad();else clearTimeout(_held.timer);
+}
+function heldLabel(t){
+  const b=document.getElementById('heldBtn');if(!b)return;
+  if(t)_held.n=(t.duplicates||0)+(t.unchecked||0)+(t.verify||0);
+  b.setAttribute('aria-pressed',_held.open);
+  b.textContent=_held.open?'← Back to library':'Held'+(_held.n?` (${_held.n.toLocaleString()})`:'');
+}
+function heldOpen(){
+  if(!document.body.classList.contains('mode-lib'))setFace('lib');
+  if(!_held.open)heldToggle();
+}
+async function heldLoad(){
+  clearTimeout(_held.timer);
+  const list=document.getElementById('heldList'), status=document.getElementById('heldStatus');
+  let counts;
+  try{counts=(await(await fetch('/api/telegram/held?limit=1')).json()).counts||{};}
+  catch(e){status.textContent='⚠ server busy';_held.timer=setTimeout(heldLoad,5000);return;}
+  const n=v=>(v||0).toLocaleString(), total=Object.values(counts).reduce((a,b)=>a+b,0);
+  status.textContent=total?`${n(total)} videos held back`:'Nothing is being held back.';
+  const scroll=document.getElementById('heldView').scrollTop;
+  list.replaceChildren();
+  for(const st of ['duplicate','unchecked','verify']){
+    if(!counts[st])continue;
+    const want=Math.max(60,_held.shown[st]||0);
+    let j;
+    try{j=await(await fetch(`/api/telegram/held?state=${st}&limit=${want}`)).json();}catch(e){continue;}
+    if(!j.ok)continue;
+    _held.shown[st]=j.items.length;
+    list.appendChild(heldGroup(st,j));
+  }
+  document.getElementById('heldView').scrollTop=scroll;
+  if(_held.open)_held.timer=setTimeout(heldLoad,15000);
+}
+function heldGroup(st,j){
+  const box=document.createElement('div');box.className='dupgroup';
+  box.innerHTML=`<div class="duphead"><b></b><span></span><span class="grow"></span>
+    <button type="button" class="act go send">Send all anyway</button><button type="button" class="act again">Check all again</button><button type="button" class="act danger leave">Leave all here</button></div><div class="heldgrid"></div>`;
+  const [title,why]=_HELD_WHY[st];
+  box.querySelector('b').textContent=`${title} (${j.total.toLocaleString()})`;
+  box.querySelector('.duphead span').textContent=why;
+  box.querySelector('.send').onclick=()=>heldAct('send',{state:st},j.total);
+  box.querySelector('.again').onclick=()=>heldAct('recheck',{state:st},j.total);
+  box.querySelector('.leave').onclick=()=>heldAct('dismiss',{state:st},j.total);
+  const grid=box.querySelector('.heldgrid');
+  j.items.forEach(v=>grid.appendChild(heldTile(v)));
+  if(j.items.length<j.total){
+    const m=document.createElement('button');m.type='button';m.className='act heldmore';
+    m.textContent=`Show more (${(j.total-j.items.length).toLocaleString()} left)`;
+    m.onclick=()=>{_held.shown[st]=j.items.length+60;heldLoad();};
+    box.appendChild(m);
+  }
+  return box;
+}
+function heldTile(v){
+  const el=document.createElement('div');el.className='duptile';el.title=v.rel||v.name;
+  el.innerHTML='<button type="button" class="shot"><img alt="" loading="lazy"></button><div class="tagnm"></div><div class="heldinfo"></div><div class="heldbtns"><button type="button" class="go send">Send</button><button type="button" class="again">Check again</button><button type="button" class="leave">Leave</button></div>';
+  el.querySelector('.tagnm').textContent=v.name;
+  el.querySelector('.heldinfo').textContent=(v.size==null?'file is gone':_size(v.size))
+    +(v.state==='duplicate'&&v.of?' · copy of '+v.of.split(/[\\/]/).pop():'');
+  const b=el.querySelector('.shot');
+  if(v.rel&&v.size!=null){
+    const img=el.querySelector('img'), url='/thumb/'+_encRel(v.rel);
+    img.dataset.turl=url;img.dataset.try='0';img.onerror=()=>_thumbRetry(img);img.onload=()=>img.style.opacity=1;img.src=url;
+    b.setAttribute('aria-label','Play '+v.name);b.onclick=()=>dupWatch(v.rel);
+  }else b.disabled=true;
+  const one={rels:[v.rel]};
+  el.querySelector('.send').onclick=()=>heldAct('send',one,1);
+  el.querySelector('.again').onclick=()=>heldAct('recheck',one,1);
+  el.querySelector('.leave').onclick=()=>heldAct('dismiss',one,1);
+  if(!v.rel){el.querySelectorAll('.heldbtns button').forEach(x=>x.disabled=true);}
+  return el;
+}
+async function heldAct(action,which,count){
+  if(count>1){
+    const what={send:'Send these to Telegram anyway? Each local copy is deleted once Telegram has it.',
+      recheck:'Put these back through the checker?',dismiss:'Leave these here and never send them?'}[action];
+    if(!confirm(`${count.toLocaleString()} videos. ${what}`))return;
+  }
+  let j;
+  try{j=await(await fetch('/api/telegram/held/act',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(Object.assign({action},which))})).json();}
+  catch(e){j={ok:false,error:'server busy, try again'};}
+  if(typeof toast==='function')toast(j.ok?`✈ ${j.done} ${{send:'queued to send',recheck:'sent back to be checked',dismiss:'left here'}[action]}`
+    +(j.gone?` · ${j.gone} were already gone`:''):'⚠ '+(j.error||'failed'));
+  heldLoad();
+}
 async function dupPost(route,body){
   try{return await(await fetch('/api/duplicates/'+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})).json();}
   catch(e){return {ok:false,error:'server busy, try again'};}

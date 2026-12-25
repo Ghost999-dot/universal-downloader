@@ -962,6 +962,32 @@ def test_several_albums_upload_at_the_same_time(srv, pusher, album):
     assert srv._tg_state["sent"] == 40
 
 
+def test_upload_lanes_follow_the_setting_up_to_sixteen(srv):
+    assert srv._tg_lanes(16) == 16                 # sixteen albums at once is allowed
+    assert srv._tg_lanes(12) == 12
+    assert srv._tg_lanes(99) == 16                 # more than the cap is cut down
+    assert srv._tg_lanes(0) == 4 and srv._tg_lanes(None) == 4 and srv._tg_lanes("x") == 4
+    assert srv._tg_lanes(-3) == 1                  # never fewer than one
+
+
+def test_sixteen_albums_really_upload_at_the_same_time(srv, pusher, album):
+    import asyncio
+    for v in album.videos(170):
+        srv._tg_queue.put((str(v), "cap"))
+    live = {"now": 0, "most": 0}
+
+    class Slow(_FakeTG):
+        async def send_file(self, entity, file, caption=None, **kw):
+            live["now"] += 1; live["most"] = max(live["most"], live["now"])
+            await asyncio.sleep(0.05)
+            live["now"] -= 1
+            await super().send_file(entity, file, caption=caption, **kw)
+
+    asyncio.run(srv._tg_pump(Slow(), "chat", lanes=16, until_empty=True))
+    assert live["most"] == 16
+    assert srv._tg_state["sent"] == 170
+
+
 def test_one_lane_still_sends_everything_in_order(srv, pusher, album):
     import asyncio
     vids = album.videos(12)
@@ -1246,6 +1272,85 @@ def test_nothing_is_fed_in_when_telegram_is_off(pusher, srv, monkeypatch):
     r = srv.app.test_client().post("/api/telegram/send_library", json={"count": 5},
                                    headers={"Origin": f"http://{srv.HOST}:{srv.PORT}"}).get_json()
     assert r["ok"] is False and srv._tg_hold == {}
+
+
+@pytest.fixture
+def held(pusher, srv):
+    """Videos in every state of the tunnel, under the library so they have a rel path."""
+    made = {}
+    for name, state in [("dup", "duplicate"), ("unc", "unchecked"), ("ver", "verify"),
+                        ("wait", "waiting"), ("done", "cleared")]:
+        p = srv.VIDEOS_ROOT / "heldtest" / f"{name}.mp4"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * 2048)
+        srv._tg_hold[str(p)] = {"caption": name, "since": 1, "state": state, "tries": 2}
+        made[name] = p
+    srv._tg_hold[str(made["dup"])]["of"] = str(srv.VIDEOS_ROOT / "heldtest" / "orig.mp4")
+    srv._hold_count()
+    own = {"Origin": f"http://{srv.HOST}:{srv.PORT}"}
+    yield types.SimpleNamespace(files=made, own=own, client=srv.app.test_client())
+    for p in made.values():
+        p.unlink(missing_ok=True)
+
+
+def test_the_held_videos_are_listed_with_why_they_are_held(held, srv):
+    j = held.client.get("/api/telegram/held").get_json()
+    assert j["ok"] and j["counts"] == {"duplicate": 1, "unchecked": 1, "verify": 1}
+    by = {r["rel"]: r for r in j["items"]}
+    assert sorted(by) == ["heldtest/dup.mp4", "heldtest/unc.mp4", "heldtest/ver.mp4"]   # not waiting, not cleared
+    assert by["heldtest/dup.mp4"]["state"] == "duplicate" and by["heldtest/dup.mp4"]["size"] == 2048
+    assert by["heldtest/dup.mp4"]["of"] == "heldtest/orig.mp4"
+    assert j["total"] == 3
+    only = held.client.get("/api/telegram/held?state=unchecked").get_json()
+    assert [r["rel"] for r in only["items"]] == ["heldtest/unc.mp4"] and only["total"] == 1
+
+
+def test_a_held_video_can_be_sent_anyway(held, srv, pusher):
+    path = held.client.post("/api/telegram/held/act", json={"action": "send", "rels": ["heldtest/dup.mp4"]})
+    assert path.status_code == 403                          # needs the app's own page
+    j = held.client.post("/api/telegram/held/act", headers=held.own,
+                         json={"action": "send", "rels": ["heldtest/dup.mp4"]}).get_json()
+    assert j["ok"] and j["done"] == 1
+    assert srv._tg_hold[str(held.files["dup"])]["state"] == "cleared"
+    assert pusher.queued() == [str(held.files["dup"])]
+    assert srv._tg_hold[str(held.files["unc"])]["state"] == "unchecked"      # the others stay put
+    assert srv._tg_state["duplicates"] == 0 and srv._tg_state["unchecked"] == 1
+
+
+def test_a_whole_group_can_be_sent_at_once(held, srv, pusher):
+    j = held.client.post("/api/telegram/held/act", headers=held.own,
+                         json={"action": "send", "state": "unchecked"}).get_json()
+    assert j["done"] == 1 and pusher.queued() == [str(held.files["unc"])]
+    assert srv._tg_hold[str(held.files["dup"])]["state"] == "duplicate"
+    assert held.client.post("/api/telegram/held/act", headers=held.own,
+                            json={"action": "send"}).get_json()["ok"] is False   # which ones?
+
+
+def test_a_held_video_can_be_checked_again_or_left_alone(held, srv, pusher):
+    act = lambda **kw: held.client.post("/api/telegram/held/act", headers=held.own, json=kw).get_json()
+    assert act(action="recheck", rels=["heldtest/unc.mp4"])["done"] == 1
+    assert srv._tg_hold[str(held.files["unc"])]["state"] == "waiting" and srv._tg_hold[str(held.files["unc"])]["tries"] == 0
+    assert act(action="dismiss", rels=["heldtest/dup.mp4"])["done"] == 1
+    assert str(held.files["dup"]) not in srv._tg_hold and held.files["dup"].exists()   # kept here, never sent
+    assert pusher.queued() == []
+
+
+def test_only_held_videos_can_be_acted_on(held, srv, pusher):
+    j = held.client.post("/api/telegram/held/act", headers=held.own,
+                         json={"action": "dismiss", "rels": ["heldtest/done.mp4", "heldtest/wait.mp4", "nothere.mp4"]}).get_json()
+    assert j["done"] == 0
+    assert srv._tg_hold[str(held.files["done"])]["state"] == "cleared"
+    assert srv._tg_hold[str(held.files["wait"])]["state"] == "waiting"
+    assert held.client.post("/api/telegram/held/act", headers=held.own,
+                            json={"action": "burn", "state": "duplicate"}).get_json()["ok"] is False
+
+
+def test_held_videos_that_are_gone_are_dropped_instead_of_sent(held, srv, pusher):
+    held.files["ver"].unlink()
+    j = held.client.post("/api/telegram/held/act", headers=held.own,
+                         json={"action": "send", "rels": ["heldtest/ver.mp4"]}).get_json()
+    assert j["done"] == 0 and j["gone"] == 1
+    assert str(held.files["ver"]) not in srv._tg_hold and pusher.queued() == []
 
 
 def test_held_videos_survive_a_restart(pusher, srv):

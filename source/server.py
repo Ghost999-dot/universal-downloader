@@ -93,7 +93,7 @@ _DEFAULT_CFG = {
     # reliable catch for accounts whose content carries no label (use the 🚫 button in the UI)
     "block_posters": [],
     "use_aria2": True,          # use bundled aria2c (multi-connection) when present = faster
-    "telegram_parallel": 4,     # albums uploaded to Telegram at once (1-8)
+    "telegram_parallel": 4,     # albums uploaded to Telegram at once (1-16)
     "verify_after_download": True,  # when the queue empties, scan finished files for corruption
     "verify_min_kb": 30,        # files smaller than this are treated as failed/junk
     "verify_deep": False,       # True = full decode (thorough, slow); False = container check (fast)
@@ -150,7 +150,15 @@ TG_API_ID       = str(_cfg.get("telegram_api_id", "") or "").strip()
 TG_API_HASH     = str(_cfg.get("telegram_api_hash", "") or "").strip()
 TG_CHAT         = str(_cfg.get("telegram_chat", "") or "").strip()
 TG_DELETE_AFTER = bool(_cfg.get("telegram_delete_after", True))
-TG_PARALLEL     = min(8, max(1, int(_cfg.get("telegram_parallel", 4) or 4)))   # albums uploading at once
+def _tg_lanes(value) -> int:
+    """How many albums upload at once: the setting, kept between 1 and 16 (4 if unset or junk)."""
+    try:
+        n = int(value or 4)
+    except (TypeError, ValueError):
+        n = 4
+    return min(16, max(1, n))
+
+TG_PARALLEL     = _tg_lanes(_cfg.get("telegram_parallel", 4))   # albums uploading at once
 
 # ── Mega config ──
 MEGA_AUTO_RESUME  = bool(_cfg.get("mega_auto_resume", True))
@@ -1498,6 +1506,85 @@ def api_telegram_send_library():
         _hold_count()
         _hold_save()
     return jsonify(ok=True, added=added, waiting=_tg_state["held"])
+
+
+_HELD_STATES = ("duplicate", "unchecked", "verify")     # parked for me, not moving on their own
+
+
+def _lib_rel(path) -> str:
+    """The library-relative path of a video, or "" when it is not under downloads/videos."""
+    try:
+        return Path(path).resolve().relative_to(VIDEOS_ROOT.resolve()).as_posix()
+    except (ValueError, OSError):
+        return ""
+
+
+@app.route("/api/telegram/held")
+def api_telegram_held():
+    """The videos the tunnel is holding back, and why: copies, ones it couldn't check, and
+    ones waiting for my answer."""
+    state = request.args.get("state") or ""
+    try:
+        offset = max(0, int(request.args.get("offset") or 0))
+        limit = min(300, max(1, int(request.args.get("limit") or 100)))
+    except ValueError:
+        return jsonify(ok=False, error="bad paging"), 400
+    with _tg_hold_lock:
+        rows = [(k, dict(h)) for k, h in _tg_hold.items() if h.get("state") in _HELD_STATES]
+    counts = {s: sum(1 for _, h in rows if h["state"] == s) for s in _HELD_STATES}
+    counts = {s: n for s, n in counts.items() if n}
+    if state in _HELD_STATES:
+        rows = [r for r in rows if r[1]["state"] == state]
+    rows.sort(key=lambda r: (_HELD_STATES.index(r[1]["state"]), r[1].get("since") or 0, r[0]))
+    items = []
+    for path, h in rows[offset:offset + limit]:
+        try:
+            size = Path(path).stat().st_size
+        except OSError:
+            size = None
+        of = str(h.get("of") or "")
+        items.append({"rel": _lib_rel(path), "name": Path(path).name, "state": h["state"], "size": size,
+                      "tries": h.get("tries") or 0, "of": (_lib_rel(of) or of) if of else ""})
+    return jsonify(ok=True, items=items, counts=counts, total=len(rows))
+
+
+@app.route("/api/telegram/held/act", methods=["POST"])
+def api_telegram_held_act():
+    """Do something with held videos: send them anyway, check them again, or leave them here
+    for good. Names them by rel path, or takes a whole group by state. Only held videos
+    can be touched, never ones already on their way."""
+    if not _same_origin():
+        return jsonify(error="forbidden"), 403
+    data = request.get_json(force=True, silent=True) or {}
+    action, state, rels = data.get("action"), data.get("state"), data.get("rels")
+    if action not in ("send", "recheck", "dismiss"):
+        return jsonify(ok=False, error="send, recheck or dismiss?")
+    if not isinstance(rels, list) and state not in _HELD_STATES:
+        return jsonify(ok=False, error="which videos?")
+    want = {str(r) for r in rels} if isinstance(rels, list) else None
+    done = gone = 0
+    with _tg_hold_lock:
+        for path, h in list(_tg_hold.items()):
+            if h.get("state") not in _HELD_STATES or (state in _HELD_STATES and h["state"] != state):
+                continue
+            if want is not None and _lib_rel(path) not in want:
+                continue
+            if action == "dismiss":
+                _tg_hold.pop(path)
+            elif not Path(path).is_file():
+                _tg_hold.pop(path)              # deleted since: nothing left to send or check
+                gone += 1
+                continue
+            elif action == "send":
+                h["state"] = "cleared"          # stays listed (and saved) until Telegram confirms it
+                _tg_queue.put((path, h.get("caption") or Path(path).stem))
+            else:
+                h.update(state="waiting", tries=0)
+            done += 1
+        _tg_state["pending"] = _tg_queue.qsize()
+        _hold_count()
+        _hold_save()
+    return jsonify(ok=True, done=done, gone=gone)
 
 
 def _gate_once() -> int:
